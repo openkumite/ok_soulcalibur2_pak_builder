@@ -42,10 +42,6 @@ ok_pak_common = { workspace = true, features = ["builder"] }
 ok_converter_common = { git = "https://github.com/openkumite/ok_converter_common", branch = "main", default-features = false, features = ["disc"] }
 ok_soulcalibur2_converter.workspace = true
 
-[dev-dependencies]
-kumite_pak = { path = "../openkumite/crates/kumite_pak" }
-serde_json = "1"
-
 [lints]
 workspace = true
 

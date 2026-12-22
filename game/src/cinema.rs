@@ -2,8 +2,8 @@
 //! Timelines use the engine's 60 Hz clock, independent of redraw rate.
 use super::Key;
 use anyhow::{ensure, Context, Result};
-use kumite_assets::console::formats::pss;
 use kumite_sdk::ui::{pos2, vec2, Align2, Color32, FontId, Painter, Rect, Texture};
+use ok_pak_assets::console::formats::pss;
 use ok_soulcalibur2_converter::{archive::sections, audio, texture};
 use std::{
     path::{Path, PathBuf},
