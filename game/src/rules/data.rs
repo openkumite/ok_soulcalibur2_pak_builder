@@ -296,7 +296,7 @@ pub struct Style {
     pub(super) reactions: super::reaction::Reactions,
     pub(super) collision: super::collision::Rig,
     pub(crate) rest_lift: f32,
-    pub(crate) rig: Vec<ok_soulcalibur2_converter::model::Joint>,
+    pub rig: Vec<ok_soulcalibur2_converter::model::Joint>,
     scabbards: [Option<Attachment>; 2],
     pub owner: usize,
     pub weapon: usize,

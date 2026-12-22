@@ -19,7 +19,7 @@ game = []
 anyhow.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 glam = { version = "=0.34.3", features = ["bytemuck", "libm", "scalar-math", "serde"] }
-kumite_assets = { path = "../../openkumite/crates/kumite_assets" }
+ok_pak_assets = { path = "../../ok_pak_common/assets" }
 kumite_fs = { path = "../../openkumite/crates/kumite_fs" }
 kumite_sdk = { path = "../../openkumite/crates/kumite_sdk", features = ["ui"] }
 ok_pak_common.workspace = true
