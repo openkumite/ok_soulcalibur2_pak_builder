@@ -2,6 +2,8 @@
 
 Makes Soulcalibur II's game pak for [OpenKumite](https://github.com/openkumite/openkumite) from your own disc.
 
+[Download `soulcalibur2.builder`](https://github.com/openkumite/ok_soulcalibur2_pak_builder/releases/latest) and add it in OpenKumite (GAME DATA, GAME PAKS, ADD A PAK OR BUILDER), then choose your disc. Or make the pak from source:
+
 ```sh
 cargo run --release -- sc2 sc2.pak --sc2 "/path/to/Soulcalibur II.cue"
 ```
