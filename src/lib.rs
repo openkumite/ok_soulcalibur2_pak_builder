@@ -12,6 +12,7 @@ pub const GAME: Game = Game {
     id: "sc2",
     name: "Soulcalibur II",
     version: "1.0",
+    data: 0,
     stage: Some("PROTOTYPE"),
     inputs: &[Input {
         id: "sc2",
@@ -31,6 +32,9 @@ pub struct Soulcalibur2;
 impl PakBuilder for Soulcalibur2 {
     fn games(&self) -> &'static [Game] {
         &[GAME]
+    }
+    fn logic(&self) -> &'static [u8] {
+        LOGIC
     }
     fn build(&self, game: &str, from: &Sources, job: &Job, out: &mut dyn Out) -> Result<()> {
         ensure!(game == GAME.id, "no game {game}");
