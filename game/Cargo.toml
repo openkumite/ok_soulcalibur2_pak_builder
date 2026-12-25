@@ -19,9 +19,9 @@ game = []
 anyhow.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 glam = { version = "=0.34.3", features = ["bytemuck", "libm", "scalar-math", "serde"] }
-ok_pak_assets = { path = "../../ok_pak_common/assets" }
-kumite_fs = { path = "../../openkumite/crates/kumite_fs" }
-kumite_sdk = { path = "../../openkumite/crates/kumite_sdk", features = ["ui"] }
+ok_pak_assets = { git = "https://github.com/openkumite/ok_pak_common", branch = "main" }
+kumite_fs = { git = "https://github.com/openkumite/openkumite", branch = "main" }
+kumite_sdk = { git = "https://github.com/openkumite/openkumite", branch = "main", features = ["ui"] }
 ok_pak_common.workspace = true
 ok_soulcalibur2_converter.workspace = true
 serde = { version = "1", features = ["derive", "rc"] }
