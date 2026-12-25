@@ -11,7 +11,8 @@ const LOGIC: &[u8] = include_bytes!("../logic/soulcalibur2.wasm");
 pub const GAME: Game = Game {
     id: "sc2",
     name: "Soulcalibur II",
-    version: "1.0",
+    // (the builder's: OpenKumite offers a pak its new logic only when they differ)
+    version: env!("CARGO_PKG_VERSION"),
     data: 0,
     stage: Some("PROTOTYPE"),
     inputs: &[Input {
