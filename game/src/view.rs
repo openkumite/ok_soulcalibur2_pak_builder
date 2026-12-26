@@ -9,15 +9,15 @@ use super::result::Lens;
 use super::{Cut, Shot};
 use crate::rules::{data::record, feet::Feet, hands::Hands, Action, Actor, Fight};
 use anyhow::{ensure, Context, Result};
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use kumite_sdk::scene::{Filter, Scene as Camera, Shadow, Surface, Vertex};
 use ok_soulcalibur2_converter::{
     archive::sections,
     fighter_slot,
-    model::{self, Model},
+    model::{self, Blend, Model, Motion},
     texture, FIGHTER_IDS,
 };
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 mod lineup;
 pub(super) use lineup::Lineup;
@@ -64,6 +64,8 @@ impl Finish {
 
 struct Part<M> {
     mesh: M,
+    /// How far its texture moves a second.
+    flow: Option<Vec2>,
     remap: Vec<usize>,
     vertices: Vec<Vertex>,
 }
@@ -86,7 +88,7 @@ impl<G: Gpu> Object<G> {
                 *point = crate::rules::stage_position(slot, *point);
             }
         }
-        let mut batches = BTreeMap::new();
+        let mut batches: Vec<(_, Vec<u32>)> = Vec::new();
         for draw in &model.draws {
             // The platform and lava packets in the US hall model.
             if draw.material == 9 || (background && slot == 302 && matches!(draw.texture, Some(33..=37 | 42 | 43))) {
@@ -96,7 +98,13 @@ impl<G: Gpu> Object<G> {
             let costume = group == 4 && !weapon;
             let alpha = if costume || group == 3 { draw.alpha } else { None };
             let finish = if costume { draw.lighting.map(Finish::read) } else { None };
-            let batch = batches.entry((draw.texture, draw.material, alpha, finish)).or_insert_with(Vec::new);
+            let stage = (group == 3).then_some((draw.blend, draw.flags, draw.motion));
+            let key = (draw.texture, draw.material, alpha, finish, stage);
+            let place = batches.iter().position(|b| b.0 == key).unwrap_or_else(|| {
+                batches.push((key, Vec::new()));
+                batches.len() - 1
+            });
+            let batch = &mut batches[place].1;
             if background && slot == 370 {
                 // The variant's side walls stop at 12.5 m either way along
                 // the bridge. Keep only packets extending past those ends.
@@ -112,7 +120,7 @@ impl<G: Gpu> Object<G> {
         let mut parts = Vec::new();
         let mut floor = Vec::new();
         let mut ids = vec![u32::MAX; points.len()];
-        for ((image, material, alpha, finish), mut indices) in batches {
+        for ((image, material, alpha, finish, stage), mut indices) in batches {
             if indices.is_empty() {
                 continue;
             }
@@ -132,19 +140,18 @@ impl<G: Gpu> Object<G> {
                 ids[i] = u32::MAX;
             }
             let tex = image.and_then(|id| images.iter().find(|t| t.index == id));
-            let pixels = tex.map(|t| t.decode());
-            let surface = model::packet_surface(group, slot, image, material, alpha, pixels.as_deref());
+            let mut pixels = tex.map(|t| t.decode());
+            let layer = stage.zip(pixels.as_deref_mut()).and_then(|((blend, flags, motion), rgba)| super::scenery::layer(blend?, flags, motion, rgba, &vertices));
+            let surface = match stage {
+                Some((Some(Blend::Solid), ..)) if image.is_some() => model::Surface::Opaque,
+                _ if layer.is_some() => model::Surface::Cutout,
+                _ => model::packet_surface(group, slot, image, material, alpha, pixels.as_deref()),
+            };
             if surface == model::Surface::Omit {
                 continue;
             }
-            // Preserve the secondary intensity channel on solid materials.
-            // It controls the specular response independently of coverage.
-            // Gloss on the castle's metal fittings and the temple's blue
-            // inlays is a secondary lighting pass. Foliage also uses this
-            // blend equation, so do not force all such draws opaque.
-            let detail = group == 3 && alpha == Some(model::AlphaUse::Gloss) && material == 3 && super::scenery::architecture(slot, image);
-            let solid = surface == model::Surface::Opaque || detail;
-            let layer = if group == 3 { super::scenery::layer(slot, image, material) } else { None };
+            // (a solid draw's alpha is its shine)
+            let solid = surface == model::Surface::Opaque;
             let response = match (group, weapon, solid) {
                 // Only the two polished tile sheets in the shrine. The
                 // grout, steps and blue inlays retain their own finish.
@@ -154,7 +161,7 @@ impl<G: Gpu> Object<G> {
                 (_, true, _) => [0.72, 56., if solid { 1. } else { 0. }, 0.],
                 _ => finish.map_or(if solid { [0.13, 30., 1., 0.] } else { [0.055, 24., 0., 0.] }, |f| f.response(solid)),
             };
-            let fog = group == 3 && !super::scenery::backdrop(slot, image);
+            let fog = stage.is_some_and(|s| s.1 & 4 != 0);
             for v in &mut vertices {
                 if fog {
                     v.normal[3] = 16.;
@@ -172,11 +179,28 @@ impl<G: Gpu> Object<G> {
                 _ => (1, 1, &[255; 4][..], Filter::Sharp),
             };
             let kind = if group == 3 { layer.map_or(Surface::Scenery, |(kind, _)| kind) } else { Surface::Actor };
-            let mesh = r.mesh(picture, kind, group != 3, &vertices, &indices);
-            parts.push(Part { mesh, vertices, remap });
+            let flow = match stage {
+                Some((_, _, Some(Motion::Flow(speed)))) => Some(speed),
+                _ => None,
+            };
+            let mesh = r.mesh(picture, kind, group != 3 || flow.is_some(), &vertices, &indices);
+            parts.push(Part { mesh, flow, vertices, remap });
         }
         ensure!(!parts.is_empty(), "empty model {group}/{slot}");
         Ok(Self { model, parts, floor })
+    }
+    /// The moving textures at a tick.
+    fn run(&mut self, r: &G, tick: usize) {
+        for part in &mut self.parts {
+            let Some(flow) = part.flow else { continue };
+            // (whole textures passed do not show, and small numbers stay exact)
+            let by = (flow * (tick as f32 / 60.)).fract_gl();
+            let mut moved = part.vertices.clone();
+            for v in &mut moved {
+                v.uv = (Vec2::from(v.uv) + by).to_array();
+            }
+            r.update(&mut part.mesh, &moved);
+        }
     }
     fn place(&mut self, r: &G, bones: &[Mat4], exposure: f32) -> Result<()> {
         let points = self.model.pose(bones)?;
@@ -495,6 +519,7 @@ impl Scene {
             cam
         };
         self.arena.lighting(&mut camera, cut.tick);
+        self.arena.stage.run(r, cut.tick);
         Ok(camera)
     }
     pub fn prepare(&mut self, r: &Sdk, fight: &Fight, cut: Option<Cut>, replay: Option<f32>, speech: f32) -> Result<Camera> {
@@ -547,6 +572,7 @@ impl Scene {
         let near = distance - depth - 2.25;
         cam.clip = [if open { near.min(floor * 0.95) } else { near }.max(0.1), 10000.];
         self.arena.lighting(&mut cam, fight.time + fight.finished);
+        self.arena.stage.run(r, fight.time + fight.finished);
         let slope = self.arena.light.slope();
         let [ga, gb] = [a, b].map(|p| light::surface(&self.arena.stage.floor, p).map_or(p.y, |(y, _)| y));
         cam.shadow = Some(Shadow { toward: [slope.x, 1., slope.y], floor: ga.min(gb), alpha: 0.54, around: [a, b].map(|p| p.to_array()) });

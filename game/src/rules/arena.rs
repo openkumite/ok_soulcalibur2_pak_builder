@@ -163,8 +163,8 @@ impl Arena {
     }
     /// Check both sides before using the shrine’s opening distance.
     pub fn start_x(&self) -> f32 {
-        if [-1.75, 1.75].iter().all(|&x| self.height(Vec3::X * x).is_some()) {
-            1.75
+        if [-1.9, 1.9].iter().all(|&x| self.height(Vec3::X * x).is_some()) {
+            1.9
         } else {
             1.25
         }

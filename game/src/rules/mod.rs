@@ -39,24 +39,39 @@ pub const CALL: usize = 122;
 pub const HOLD: usize = 180;
 pub const LIMIT: usize = 60 * 50;
 
-/// Keep the same rigid transform for rendering and collision. Start on
-/// the tiled area facing the altar, and along the length of the bridges.
+/// Where a match starts in an arena: the first fighter's side in turns from the arena's X towards its Z, and the middle
+/// (`0x3f71b0`). The others start on the side of -X around the arena's own middle.
+fn start(stage: usize) -> (f32, Vec3) {
+    let (turns, x, z) = match stage {
+        20 => (0., -1.5, -2.),
+        34 => (0.5, 0., 2.),
+        48 => (1. / 3., 0., 0.),
+        62 => (0., 0., -2.),
+        76 => (0.5, 0., 1.),
+        104 => (0.5, 0., -1.),
+        132 => (0., 1., 4.),
+        118 | 160 | 174 | 194..=281 | 309 | 328 | 342..=363 => (0., 0., 0.),
+        // Not the program's: along the length of the bridges.
+        370 | 398 => (0.75, 0., 0.),
+        _ => (0.5, 0., 0.),
+    };
+    (turns, Vec3::new(x, 0., z))
+}
+/// The match's place: its middle is the origin and the first fighter stands on the side of -X. The same rigid transform
+/// serves rendering and collision.
 pub fn stage_position(stage: usize, point: Vec3) -> Vec3 {
-    let p = stage_direction(stage, point);
-    if stage == 20 {
-        p + Vec3::new(-0.9, 0., 1.25)
-    } else {
-        p
-    }
+    stage_direction(stage, point - start(stage).1)
 }
 
 /// Rotate an arena-space vector without applying the floor translation.
 pub fn stage_direction(stage: usize, v: Vec3) -> Vec3 {
-    match stage {
-        20 => Vec3::new(-v.x, v.y, -v.z),
-        370 | 398 => Vec3::new(v.z, v.y, -v.x),
-        _ => v,
-    }
+    let (sin, cos) = match start(stage).0 {
+        0. => (0., 1.),
+        0.75 => (-1., 0.),
+        0.5 => (0., -1.),
+        turns => (turns * std::f32::consts::TAU).sin_cos(),
+    };
+    Vec3::new(-cos * v.x - sin * v.z, v.y, sin * v.x - cos * v.z)
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -1017,11 +1032,18 @@ impl Fight {
 mod tests {
     use super::*;
     #[test]
-    fn shrine_turn_preserves_height_and_other_arenas() {
-        let point = Vec3::new(2., 0.5, -1.);
-        assert_eq!(stage_position(20, point), Vec3::new(-2.9, 0.5, 2.25));
-        assert_eq!(stage_direction(20, point), Vec3::new(-2., 0.5, 1.));
-        assert_eq!(stage_position(48, point), point);
+    fn the_first_fighter_starts_at_the_left_in_every_arena() {
+        // (read from the running game: arena, the first fighter's place, the other's side)
+        for (stage, x, z, other) in [(48, -0.95, 1.645, (0.95, -1.645)), (62, 1.9, -2., (-1.9, -2.)), (76, -1.9, 1., (1.9, 1.)), (132, 2.9, 4., (-0.9, 4.)), (174, 1.9, 0., (-1.9, 0.))] {
+            let first = stage_position(stage, Vec3::new(x, 0.5, z));
+            assert!(first.abs_diff_eq(Vec3::new(-1.9, 0.5, 0.), 0.01), "{stage}: {first}");
+            assert!(stage_position(stage, Vec3::new(other.0, 0., other.1)).abs_diff_eq(Vec3::X * 1.9, 0.01), "{stage}");
+        }
+        for &stage in STAGES {
+            let v = Vec3::new(2., 0.5, -1.);
+            assert!((stage_direction(stage, v).length() - v.length()).abs() < 1e-5);
+            assert!(stage_direction(stage, Vec3::X).cross(stage_direction(stage, Vec3::Y)).abs_diff_eq(stage_direction(stage, Vec3::Z), 1e-5), "{stage} is not mirrored");
+        }
     }
     #[test]
     #[ignore = "needs an exported US disc in OK_SC2"]
