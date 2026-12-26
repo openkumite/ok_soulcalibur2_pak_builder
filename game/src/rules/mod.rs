@@ -549,6 +549,8 @@ pub struct Fight {
     pub target_wins: u8,
     /// A full gauge.
     pub life: i32,
+    /// Any blow that wounds beats.
+    pub sudden: bool,
     /// The ticks of a round.
     pub limit: usize,
     pub round: u8,
@@ -597,6 +599,7 @@ impl Fight {
             result: None,
             wins: [0; 2],
             target_wins: 2,
+            sudden: false,
             life: LIFE,
             limit: LIMIT,
             round: 1,
@@ -947,7 +950,7 @@ impl Fight {
                     self.last_percent = percent;
                     self.combo_damage = if defender.action == Action::Hurt { self.combo_damage.saturating_add(damage) } else { damage };
                 }
-                defender.life = (defender.life - damage).max(0);
+                defender.life = if self.sudden && damage > 0 { 0 } else { (defender.life - damage).max(0) };
                 self.share(i, damage);
             } else {
                 let passes = self.actors[i].through(&self.actors[1 - i], damage);

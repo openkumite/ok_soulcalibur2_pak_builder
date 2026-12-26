@@ -1,7 +1,7 @@
 //! Rules for local ladders and elimination teams. The bout owns rounds
 //! and damage, while this module decides who enters the next bout.
 use super::{
-    route::{survival_heal, team_heal, Route},
+    route::{team_heal, Route},
     LIFE,
 };
 use ok_soulcalibur2_converter::FIGHTER_IDS;
@@ -61,6 +61,8 @@ impl Mode {
 pub struct Pick {
     pub fighter: usize,
     pub outfit: usize,
+    /// The weapon's place in the fighter's list.
+    pub arms: usize,
 }
 #[derive(Clone, Debug)]
 pub struct Series {
@@ -102,6 +104,10 @@ impl Default for Series {
     }
 }
 impl Series {
+    /// Whether a team still wants this fighter.
+    pub fn free(&self, seat: usize, fighter: usize) -> bool {
+        self.teams[seat].iter().all(|p| p.fighter != fighter)
+    }
     pub fn push(&mut self, seat: usize, pick: Pick, limit: usize) -> bool {
         let Some(team) = self.teams.get_mut(seat) else {
             return false;
@@ -113,14 +119,15 @@ impl Series {
         true
     }
     /// The first opponents of a mode against the computer.
-    pub fn enter(&mut self, mode: Mode, variant: usize, hero: Pick, seed: u64) {
+    pub fn enter(&mut self, hero: Pick, route: Route) {
         if self.teams[0].is_empty() {
             self.teams[0].push(hero);
         }
-        self.route = Some(Route::new(mode, variant, FIGHTER_IDS[self.teams[0][0].fighter], seed));
+        self.route = Some(route);
         self.next_opposition();
     }
-    pub fn begin(&mut self, mode: Mode, variant: usize, seed: u64, opening: [Pick; 2], count: usize, size: usize) {
+    /// `route`: for a mode against the computer that was not entered, its opponents after the first.
+    pub fn begin(&mut self, mode: Mode, route: Option<Route>, opening: [Pick; 2], count: usize, size: usize) {
         let mut teams = std::mem::take(&mut self.teams);
         for (id, team) in teams.iter_mut().enumerate() {
             if !mode.team() {
@@ -130,13 +137,13 @@ impl Series {
                 team.push(opening[id]);
                 if mode.team() {
                     for i in 1..size.min(mode.max_team()).min(count) {
-                        team.push(Pick { fighter: (opening[id].fighter + i) % count, outfit: 0 });
+                        team.push(Pick { fighter: (opening[id].fighter + i) % count, ..Pick::default() });
                     }
                 }
             }
         }
         let number = |p: Pick| FIGHTER_IDS.get(p.fighter).copied().unwrap_or_default();
-        let route = mode.single().then(|| self.route.take().unwrap_or_else(|| Route::new(mode, variant, number(opening[0]), seed).met(number(opening[1]))));
+        let route = self.route.take().or_else(|| route.map(|r| r.met(number(opening[1])))).filter(|_| mode.single());
         *self = Self { mode, teams, stages: route.as_ref().map_or(8, Route::stages), route, ..Self::default() };
     }
     pub fn entrants(&self) -> Option<[Pick; 2]> {
@@ -151,8 +158,10 @@ impl Series {
         };
         self.stage = meeting.stage;
         // The same fighter on both sides has the other costume.
-        let outfit = |fighter| usize::from(self.teams[0].contains(&Pick { fighter, outfit: 0 }));
-        self.teams[1] = meeting.foes.iter().filter_map(|id| FIGHTER_IDS.iter().position(|f| f == id)).map(|fighter| Pick { fighter, outfit: outfit(fighter) }).collect();
+        let outfit = |fighter| usize::from(self.teams[0].iter().any(|p| (p.fighter, p.outfit) == (fighter, 0)));
+        let foes = meeting.foes.iter().zip(meeting.arms);
+        self.teams[1] =
+            foes.filter_map(|(id, arms)| Some((FIGHTER_IDS.iter().position(|f| f == id)?, arms))).map(|(fighter, arms)| Pick { fighter, outfit: outfit(fighter), arms: arms.into() }).collect();
     }
     /// Returns true when the next bout should load. A draw is settled
     /// in the same bout by the normal round reset.
@@ -176,7 +185,8 @@ impl Series {
             if self.cleared < self.stages {
                 self.life = [LIFE; 2];
                 if self.mode == Mode::Survival {
-                    self.life[0] = (health + (survival_heal(self.cleared, left) * LIFE as f32) as i32).clamp(1, LIFE);
+                    let heal = self.route.as_ref().map_or(0., |r| r.heal(self.cleared, left));
+                    self.life[0] = (health + (heal * LIFE as f32) as i32).clamp(1, LIFE);
                 }
                 self.current = [0; 2];
                 self.next_opposition();
@@ -193,7 +203,7 @@ mod tests {
     use super::*;
     fn begin(mode: Mode) -> Series {
         let mut s = Series::default();
-        s.begin(mode, 0, 0, [Pick::default(), Pick { fighter: 5, outfit: 1 }], 24, 3);
+        s.begin(mode, Some(Route::new(mode, 0, FIGHTER_IDS[0], 0)), [Pick::default(), Pick { fighter: 5, outfit: 1, arms: 0 }], 24, 3);
         s
     }
     #[test]
@@ -228,8 +238,8 @@ mod tests {
     fn a_course_with_the_same_fighter_has_the_other_costume() {
         let talim = FIGHTER_IDS.iter().position(|&id| id == 22).unwrap();
         let mut s = Series::default();
-        s.enter(Mode::TimeAttack, 0, Pick { fighter: talim, outfit: 0 }, 0);
-        assert_eq!(s.teams[1], [Pick { fighter: talim, outfit: 1 }]);
+        s.enter(Pick { fighter: talim, ..Pick::default() }, Route::new(Mode::TimeAttack, 0, 22, 0));
+        assert_eq!(s.teams[1], [Pick { fighter: talim, outfit: 1, arms: 0 }]);
     }
     #[test]
     fn survival_gives_back_some_life() {
@@ -244,14 +254,14 @@ mod tests {
     #[test]
     fn lineups_are_independent_and_preserve_outfits() {
         let mut s = Series::default();
-        let p = Pick { fighter: 2, outfit: 1 };
+        let p = Pick { fighter: 2, outfit: 1, arms: 0 };
         for i in 0..2 {
             assert!(s.push(i, p, 2));
             assert!(!s.push(i, Pick { outfit: 0, ..p }, 2));
             assert!(s.push(i, Pick::default(), 2));
-            assert!(!s.push(i, Pick { fighter: 3, outfit: 0 }, 2));
+            assert!(!s.push(i, Pick { fighter: 3, ..p }, 2));
         }
-        s.begin(Mode::VersusTeam, 0, 0, [Pick::default(); 2], 24, 2);
+        s.begin(Mode::VersusTeam, None, [Pick::default(); 2], 24, 2);
         assert_eq!(s.entrants(), Some([p; 2]));
     }
 }

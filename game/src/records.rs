@@ -2,7 +2,7 @@
 use super::{
     board::{flat, tone, Board, MIDDLE, SLATE, SMALL, TITLE},
     menu::{backs, clouds, foot},
-    Mode, Play, Screen,
+    Mode, Play, Screen, EXTRA,
 };
 use anyhow::Result;
 use kumite_sdk::{
@@ -20,16 +20,64 @@ pub(super) enum List {
     Extreme,
     Survival,
     Team,
+    ExtraArcade,
+    ExtraStandard,
+    ExtraAlternative,
+    ExtraExtreme,
+    ExtraSurvival,
+    DeathMatch,
+    NoRecovery,
+    ExtraTeam,
 }
 impl List {
+    /// What each is of, in their order.
+    const OF: [(Mode, usize); 14] = [
+        (Mode::Arcade, 0),
+        (Mode::TimeAttack, 0),
+        (Mode::TimeAttack, 1),
+        (Mode::TimeAttack, 2),
+        (Mode::Survival, 0),
+        (Mode::Team, 0),
+        (Mode::Arcade, EXTRA),
+        (Mode::TimeAttack, EXTRA),
+        (Mode::TimeAttack, EXTRA + 1),
+        (Mode::TimeAttack, EXTRA + 2),
+        (Mode::Survival, EXTRA),
+        (Mode::Survival, EXTRA + 1),
+        (Mode::Survival, EXTRA + 2),
+        (Mode::Team, EXTRA),
+    ];
+    const ALL: [Self; 14] = [
+        Self::Arcade,
+        Self::Standard,
+        Self::Alternative,
+        Self::Extreme,
+        Self::Survival,
+        Self::Team,
+        Self::ExtraArcade,
+        Self::ExtraStandard,
+        Self::ExtraAlternative,
+        Self::ExtraExtreme,
+        Self::ExtraSurvival,
+        Self::DeathMatch,
+        Self::NoRecovery,
+        Self::ExtraTeam,
+    ];
     pub fn of(mode: Mode, variant: usize) -> Option<Self> {
-        Some(match mode {
-            Mode::Arcade => Self::Arcade,
-            Mode::TimeAttack => [Self::Standard, Self::Alternative, Self::Extreme][variant],
-            Mode::Survival => Self::Survival,
-            Mode::Team => Self::Team,
-            _ => return None,
-        })
+        Self::OF.iter().position(|&of| of == (mode, variant)).map(|i| Self::ALL[i])
+    }
+    pub fn mode(self) -> Mode {
+        Self::OF[self as usize].0
+    }
+    pub fn variant(self) -> usize {
+        Self::OF[self as usize].1
+    }
+    pub fn extra(self) -> bool {
+        self.variant() >= EXTRA
+    }
+    /// Ranked by the wins.
+    pub fn counts(self) -> bool {
+        self.mode() == Mode::Survival
     }
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -53,12 +101,17 @@ fn preset(place: usize) -> Run {
 #[serde(default)]
 pub(super) struct Records {
     /// By `List` and fighter.
-    best: [Vec<Option<Run>>; 6],
+    best: Vec<Vec<Option<Run>>>,
     uses: Vec<u32>,
     /// VS Battle's won, lost and drawn matches.
     versus: Vec<[u32; 3]>,
-    /// The ticks each stage of the best run of a Time Attack course ended at.
-    splits: [Vec<u32>; 3],
+    extra_versus: Vec<[u32; 3]>,
+    /// The ticks each stage of the best run of a Time Attack course ended at, by its variant.
+    splits: Vec<Vec<u32>>,
+    /// What was won and told, by the program's numbers.
+    pub(super) told: Vec<u8>,
+    /// The finished runs by `List`, and those won.
+    runs: Vec<[u32; 2]>,
     pub played: u32,
     // As they were kept until 0.1.0: each fighter's fewest ticks, and Survival's ten best (the fighter and the wins).
     #[serde(skip_serializing)]
@@ -75,9 +128,13 @@ impl Records {
         super::saved::<Self>("records").renewed()
     }
     fn renewed(mut self) -> Self {
+        self.best.resize(List::ALL.len(), Vec::new());
         for list in &mut self.best {
             list.resize(ORDER.len(), None);
         }
+        self.splits.resize(2 * EXTRA, Vec::new());
+        self.runs.resize(List::ALL.len(), [0; 2]);
+        self.extra_versus.resize(ORDER.len(), [0; 3]);
         self.uses.resize(ORDER.len(), 0);
         self.versus.resize(ORDER.len(), [0; 3]);
         for (list, old) in [(List::Standard, std::mem::take(&mut self.time_attack)), (List::Alternative, std::mem::take(&mut self.alternative)), (List::Extreme, std::mem::take(&mut self.extreme))] {
@@ -104,7 +161,7 @@ impl Records {
     /// Whether the run is the fighter's best.
     pub fn enter(&mut self, list: List, fighter: usize, run: Run) -> bool {
         let Some(place) = ORDER.iter().position(|&f| f == fighter) else { return false };
-        let worth = |r: &Run| (Reverse(if list == List::Survival { r.count } else { 0 }), r.ticks);
+        let worth = |r: &Run| (Reverse(if list.counts() { r.count } else { 0 }), r.ticks);
         let better = worth(&run) < worth(self.best(list, fighter).unwrap_or(&preset(place)));
         if better {
             self.best[list as usize][fighter] = Some(run);
@@ -136,15 +193,28 @@ impl Records {
         }
     }
     /// How a match of VS Battle ended for its fighter: 0 won, 1 lost, 2 drawn.
-    pub fn met(&mut self, fighter: usize, how: usize) {
-        if let Some(n) = self.versus.get_mut(fighter) {
+    pub fn met(&mut self, extra: bool, fighter: usize, how: usize) {
+        if let Some(n) = if extra { &mut self.extra_versus } else { &mut self.versus }.get_mut(fighter) {
             n[how] += 1;
         }
+    }
+    /// A run has ended.
+    pub fn ran(&mut self, list: List, won: bool) {
+        let [all, wins] = &mut self.runs[list as usize];
+        *all += 1;
+        *wins += u32::from(won);
+    }
+    /// The runs of a list, and how many were won; Survival's most wins in one.
+    pub fn runs(&self, list: List) -> [u32; 2] {
+        let [all, wins] = self.runs[list as usize];
+        let best = self.best[list as usize].iter().flatten();
+        // (a run kept before they were counted was won)
+        [all, if list.counts() { best.map(|r| r.count).max().unwrap_or(0) } else { wins.max(best.count() as u32) }]
     }
     /// The fighters there are, the best first.
     pub fn ranking(&self, list: List, available: impl Fn(usize) -> bool) -> Vec<(usize, Run)> {
         let mut rows: Vec<_> = ORDER.iter().enumerate().filter(|&(_, &f)| available(f)).map(|(i, &f)| (f, self.best(list, f).cloned().unwrap_or_else(|| preset(i)))).collect();
-        rows.sort_by_key(|(_, r)| (Reverse(if list == List::Survival { r.count } else { 0 }), r.ticks));
+        rows.sort_by_key(|(_, r)| (Reverse(if list.counts() { r.count } else { 0 }), r.ticks));
         rows
     }
 }
@@ -152,19 +222,29 @@ impl Records {
 #[derive(Clone, Copy)]
 enum Page {
     Used,
-    Versus,
+    /// Whether it is Extra VS Battle's.
+    Versus(bool),
     Of(List),
 }
-/// The page's name, what it is, and its number: those between are the additional modes', hidden until there are any.
-const PAGES: [(&str, &str, u8, Page); 8] = [
+/// The page's name and what it is, in the order of their numbers; those of the Extra modes are hidden until these are there.
+const PAGES: [(&str, &str, u8, Page); 17] = [
     ("Character Data", "Record for character usage.", 1, Page::Used),
     ("Arcade", "Record for the Arcade Mode.", 2, Page::Of(List::Arcade)),
-    ("VS Battle", "Record for the VS Battle Mode.", 4, Page::Versus),
+    ("Extra Arcade", "Record for the Extra Arcade Mode.", 3, Page::Of(List::ExtraArcade)),
+    ("VS Battle", "Record for the VS Battle Mode.", 4, Page::Versus(false)),
+    ("Extra VS Battle", "Record for the Extra VS Battle Mode.", 5, Page::Versus(true)),
     ("Time Attack -Standard-", "Record for the Time Attack Mode.\n(Standard)", 6, Page::Of(List::Standard)),
     ("Time Attack -Alternative-", "Record for the Time Attack Mode.\n(Alternative)", 7, Page::Of(List::Alternative)),
     ("Time Attack -Extreme-", "Record for the Time Attack Mode.\n(Extreme)", 8, Page::Of(List::Extreme)),
+    ("Extra Time Attack -Standard-", "Record for the Extra Time Attack\nMode. (Standard)", 9, Page::Of(List::ExtraStandard)),
+    ("Extra Time Attack -Alternative-", "Record for the Extra Time Attack\nMode. (Alternative)", 10, Page::Of(List::ExtraAlternative)),
+    ("Extra Time Attack -Extreme-", "Record for the Extra Time Attack\nMode. (Extreme)", 11, Page::Of(List::ExtraExtreme)),
     ("Survival", "Record for the Survival Mode.", 12, Page::Of(List::Survival)),
+    ("Extra Survival -Standard-", "Record for the Extra Survival Mode.\n(Standard)", 13, Page::Of(List::ExtraSurvival)),
+    ("Extra Survival -Death Match-", "Record for the Extra Survival Mode.\n(Death Match)", 14, Page::Of(List::DeathMatch)),
+    ("Extra Survival -No Recovery-", "Record for the Extra Survival Mode.\n(No Recovery)", 15, Page::Of(List::NoRecovery)),
     ("Team Battle", "Record for the Team Battle Mode.", 16, Page::Of(List::Team)),
+    ("Extra Team Battle", "Record for the Extra Team Battle\nMode.", 17, Page::Of(List::ExtraTeam)),
 ];
 const LINES: usize = 10;
 
@@ -183,11 +263,25 @@ impl Play {
     fn known(&self) -> usize {
         (0..self.names.len()).filter(|&f| self.available(f)).count()
     }
+    fn has_page(&self, row: usize) -> bool {
+        match PAGES[row].3 {
+            Page::Versus(true) => self.opened(Mode::Versus, EXTRA),
+            Page::Of(list) => self.opened(list.mode(), list.variant()),
+            _ => true,
+        }
+    }
     pub(super) fn records_key(&mut self, key: Key) {
         let lowest = self.known().saturating_sub(LINES);
         match key {
-            Key::Left => (self.row, self.top) = ((self.row + PAGES.len() - 1) % PAGES.len(), 0),
-            Key::Right => (self.row, self.top) = ((self.row + 1) % PAGES.len(), 0),
+            Key::Left | Key::Right => {
+                let step = if key == Key::Left { PAGES.len() - 1 } else { 1 };
+                self.top = 0;
+                self.row = (self.row + step) % PAGES.len();
+                // (the first is always there)
+                while !self.has_page(self.row) {
+                    self.row = (self.row + step) % PAGES.len();
+                }
+            }
             Key::Up => self.top = self.top.saturating_sub(1),
             Key::Down => self.top = (self.top + 1).min(lowest),
             _ if backs(key) => self.screen = Screen::Mode,
@@ -233,8 +327,9 @@ pub(super) fn paint(game: &mut Play, p: &Painter) -> Result<()> {
             rows.sort_by_key(|r| Reverse(r.1));
             (vec![("Ratio", 84., 1), ("Total", 70., 1)], rows.into_iter().map(|(f, n)| vec![names[f].clone(), share(n, all), n.to_string()]).collect())
         }
-        Page::Versus => {
-            let mut rows: Vec<_> = ORDER.into_iter().filter(known).map(|f| (f, game.records.versus[f])).collect();
+        Page::Versus(extra) => {
+            let all = if extra { &game.records.extra_versus } else { &game.records.versus };
+            let mut rows: Vec<_> = ORDER.into_iter().filter(known).map(|f| (f, all[f])).collect();
             // (won over played, compared without fractions)
             rows.sort_by(|(_, a), (_, b)| (b[0] * a.iter().sum::<u32>().max(1)).cmp(&(a[0] * b.iter().sum::<u32>().max(1))));
             let line = |f: usize, n: [u32; 3]| [names[f].clone(), share(n[0], n.iter().sum())].into_iter().chain(n.map(|n| n.to_string())).collect();
@@ -245,19 +340,19 @@ pub(super) fn paint(game: &mut Play, p: &Painter) -> Result<()> {
                 let ticks = if run.ticks == 0 { String::new() } else { time(run.ticks) };
                 let name = if run.name.is_empty() { names[f].clone() } else { run.name };
                 let count = run.count.to_string();
-                match list {
-                    List::Team => vec![count, ticks, name],
-                    List::Survival => vec![names[f].clone(), count, ticks, name],
+                match list.mode() {
+                    Mode::Team => vec![count, ticks, name],
+                    Mode::Survival => vec![names[f].clone(), count, ticks, name],
                     _ => vec![names[f].clone(), ticks, name],
                 }
             });
-            let columns = if list == List::Survival { vec![("Wins", 43., 1), ("Time", 96., 0), ("Player Name", 140., 0)] } else { vec![("Clear Time", 101.6, 0), ("Player Name", 140., 0)] };
+            let columns = if list.counts() { vec![("Wins", 43., 1), ("Time", 96., 0), ("Player Name", 140., 0)] } else { vec![("Clear Time", 101.6, 0), ("Player Name", 140., 0)] };
             (columns, rows.collect())
         }
     };
     let who = match page {
-        Page::Of(List::Team) => ("Team Members", 140., 0),
-        Page::Versus => ("Character", 112., 0),
+        Page::Of(List::Team | List::ExtraTeam) => ("Team Members", 140., 0),
+        Page::Versus(_) => ("Character", 112., 0),
         _ => ("Character", 140., 0),
     };
     let columns: Vec<_> = [("Rank", 50., 0), who].into_iter().chain(columns).collect();
@@ -376,16 +471,20 @@ pub(super) fn ranking(game: &Play, b: &mut Board<'_>, list: List, tick: usize) -
                     b.write(-1, [x + 220., y - 20.75], name, &text);
                 }
             }
-            let what = if list == List::Survival { format!("Wins : {}", run.count) } else { format!("Clear Time : {}", super::hud::time(run.ticks)) };
+            let what = if list.counts() { format!("Wins : {}", run.count) } else { format!("Clear Time : {}", super::hud::time(run.ticks)) };
             b.text(MIDDLE, -1, [x + 239.2, y + 23.2], 0.8, whole, &what);
         }
     }
     // (the strip under the head has the color of the mode's flames)
-    let (heading, strip) = match list {
-        List::Team => ("TEAM BATTLE RANKING", 1),
-        List::Survival => ("SURVIVAL  RANKING", 2),
-        List::Arcade => ("ARCADE RANKING", 4),
-        _ => ("TIME  ATTACK  RANKING", 3),
+    let (heading, strip) = match (list.mode(), list.extra()) {
+        (Mode::Team, false) => ("TEAM BATTLE RANKING", 1),
+        (Mode::Team, true) => ("EXTRA TEAM BATTLE RANKING", 1),
+        (Mode::Survival, false) => ("SURVIVAL  RANKING", 2),
+        (Mode::Survival, true) => ("EXTRA SURVIVAL RANKING", 2),
+        (Mode::Arcade, false) => ("ARCADE RANKING", 4),
+        (Mode::Arcade, true) => ("EXTRA ARCADE RANKING", 4),
+        (_, false) => ("TIME  ATTACK  RANKING", 3),
+        (_, true) => ("EXTRA TIME ATTACK RANKING", 3),
     };
     // The head comes from above and the sign from the right, and they go that way.
     let out = (FADE as f32 - tick as f32).max(FADE as f32 * (1. - left)).max(0.);
@@ -428,8 +527,21 @@ mod tests {
         assert_eq!([1, 2, 3, 4, 11, 12, 13, 21, 22].map(ordinal).join(" "), "1st 2nd 3rd 4th 11th 12th 13th 21st 22nd");
     }
     #[test]
+    fn the_lists_of_the_extra_modes_come_behind_those_kept_before() {
+        for (i, list) in List::ALL.into_iter().enumerate() {
+            assert!(list as usize == i && List::of(list.mode(), list.variant()) == Some(list));
+        }
+        // As 0.1.2 wrote them: six lists and three courses.
+        let old = br#"{"best":[[{"ticks":9,"count":0,"name":"A"}],[],[],[],[null,{"ticks":1,"count":24,"name":""}],[]],"splits":[[1,2],[],[]],"uses":[3]}"#;
+        let mut r = serde_json::from_slice::<Records>(old).unwrap().renewed();
+        assert_eq!((r.best(List::Arcade, 0).unwrap().ticks, r.best(List::ExtraTeam, 0), r.course(0, 2), r.uses[0]), (9, None, vec![1, 2], 3));
+        assert_eq!([List::Arcade, List::Survival, List::Team].map(|l| r.runs(l)), [[0, 1], [0, 24], [0, 0]]);
+        r.ran(List::Arcade, false);
+        assert_eq!(r.runs(List::Arcade), [1, 1]);
+    }
+    #[test]
     fn a_course_keeps_the_splits_of_its_fastest_run() {
-        let mut r = Records::default();
+        let mut r = Records::default().renewed();
         // As in the original: 2'30"00 a stage at first.
         assert_eq!(r.course(0, 8)[..2], [9000, 18_000]);
         r.finish(0, &[1, 2, 3, 4, 5, 6, 7, 72_459]);

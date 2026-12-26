@@ -3,6 +3,7 @@
 use super::{
     board::{tone, Board, SMALL},
     records::{ordinal, List},
+    Mode,
 };
 use kumite_sdk::ui::Color32 as C;
 
@@ -121,10 +122,10 @@ impl Entry {
             let what = match (self.tick / 32) % 4 {
                 0 => return,
                 1 => "ENTER YOUR NAME",
-                _ => match self.list {
-                    List::Arcade => "ARCADE RANK IN",
-                    List::Survival => "SURVIVAL RANK IN",
-                    List::Team => "TEAM BATTLE RANK IN",
+                _ => match self.list.mode() {
+                    Mode::Arcade => "ARCADE RANK IN",
+                    Mode::Survival => "SURVIVAL RANK IN",
+                    Mode::Team => "TEAM BATTLE RANK IN",
                     _ => "TIME ATTACK RANK IN",
                 },
             };
