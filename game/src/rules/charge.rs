@@ -52,7 +52,7 @@ impl Charge {
         match self.level {
             3 => Some((1.5, true)),
             2 => Some((1. + 0.3 * f32::from(self.part) / 44., false)),
-            // shortcut: the yellow charge only strengthens the attacks with a Guard Impact of their own, which the fight does not have yet
+            // (the yellow one only counts when blades clash)
             _ => None,
         }
     }

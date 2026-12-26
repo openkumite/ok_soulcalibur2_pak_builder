@@ -171,6 +171,14 @@ fn sweep(prev: Volume, now: Volume, old_target: Vec3, target: Vec3, radius: f32)
 }
 
 pub(super) fn contact(attacker: &Actor, defender: &Actor, mask: u32, prev: [Option<&Pose>; 2]) -> Option<Vec3> {
+    touch(attacker, defender, mask, prev, &defender.style.collision.body)
+}
+/// Where a blow enters the reach of the defender's own blade: a wide sphere around the chest, group 19 of every style.
+pub(super) fn meets_blade(attacker: &Actor, defender: &Actor, mask: u32, prev: [Option<&Pose>; 2]) -> Option<Vec3> {
+    let reach = defender.style.collision.attacks.iter().find(|s| s.mask == 1 << 19)?;
+    touch(attacker, defender, mask, prev, std::slice::from_ref(reach))
+}
+fn touch(attacker: &Actor, defender: &Actor, mask: u32, prev: [Option<&Pose>; 2], targets: &[Shape]) -> Option<Vec3> {
     let a = Pose::sample(attacker, true)?;
     let b = Pose::sample(defender, false)?;
     let [old_a, old_b] = [prev[0].unwrap_or(&a), prev[1].unwrap_or(&b)];
@@ -194,7 +202,7 @@ pub(super) fn contact(attacker: &Actor, defender: &Actor, mask: u32, prev: [Opti
         let Some(end) = a.place(shape) else { continue };
         let start = old_a.place(shape).unwrap_or(end);
         let last = boundary.as_ref().and_then(|p| p.place(shape));
-        for &ball in &defender.style.collision.body {
+        for &ball in targets {
             let target = b.place(ball)?.ends[0];
             if let Some(hit) = sweep(start, end, old_b.place(ball)?.ends[0], target, ball.radius).or_else(|| sweep(end, last?, target, target, ball.radius)) {
                 return Some(hit);

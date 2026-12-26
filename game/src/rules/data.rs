@@ -293,6 +293,8 @@ pub struct Attack {
     pub level: Level,
     /// Unblockable with a full Soul Charge.
     pub(super) breaks_guard: bool,
+    pub(super) swing: super::deflect::Swing,
+    pub(super) deflect: Option<super::deflect::Deflect>,
 }
 pub struct Style {
     pub(super) reactions: super::reaction::Reactions,
@@ -508,6 +510,7 @@ impl Style {
             let duration = clock.elapsed(duration);
             let start = clock.elapsed(start);
             let end = clock.elapsed(end + 1).saturating_sub(1);
+            let deflect = super::deflect::Deflect::read(script, &clock);
             animation.clock = clock;
             let motion = half(action, 0)?;
             let orbit = super::routes::orbit(script);
@@ -528,6 +531,8 @@ impl Style {
                 duration,
                 mask,
                 level,
+                swing: hits.get(hit * 96..hit * 96 + 96).map(super::deflect::Swing::read).unwrap_or_default(),
+                deflect,
                 breaks_guard: hits.get(hit * 96 + 78..hit * 96 + 80).is_some_and(|b| b[1] & 0x80 != 0 && b != [0xff; 2]),
             });
         }
