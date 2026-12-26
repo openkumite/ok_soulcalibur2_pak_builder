@@ -23,7 +23,7 @@ pub mod view;
 mod voices;
 use crate::rules::{
     data,
-    series::{arcade_opponent, Mode, Pick, Series},
+    series::{Mode, Pick, Series},
     Fight, STAGES,
 };
 use anyhow::{Context, Result};
@@ -360,10 +360,7 @@ impl Play {
     fn line_up(&mut self) -> Result<()> {
         if self.series.teams[0].is_empty() || !matches!(self.screen, Screen::Fight | Screen::Meeting) {
             let picks = std::array::from_fn(|i| Pick { fighter: self.picks[i], outfit: self.outfits[i] });
-            self.series.begin(self.mode, picks, self.names.len(), self.team_size);
-            if self.mode == Mode::TimeAttack && self.variant == 2 {
-                self.series.stages = 16;
-            }
+            self.series.begin(self.mode, self.variant, kumite_sdk::now(), picks, self.names.len(), self.team_size);
             self.new_record = false;
         }
         for (seat, pick) in self.series.entrants().context("missing team member")?.into_iter().enumerate() {
@@ -552,7 +549,9 @@ impl Play {
             return self.mission_result(winner == 0, fight.actors[0].life, fight.time_limit().saturating_sub(fight.time));
         }
         let cleared = self.series.cleared;
-        if !self.series.advance(winner, (fight.actors[winner].life * rules::LIFE + fight.life - 1) / fight.life) {
+        // (half of an endless round's time is left)
+        let left = if fight.limit == usize::MAX { 0.5 } else { 1. - fight.time as f32 / fight.limit as f32 };
+        if !self.series.advance(winner, (fight.actors[winner].life * rules::LIFE + fight.life - 1) / fight.life, left.max(0.)) {
             let finale = self.mode == Mode::Arcade && self.series.cleared == 8 && winner == 0;
             let hero = self.picks[0];
             self.leave();
@@ -562,13 +561,15 @@ impl Play {
             return false;
         }
         if self.series.cleared > cleared {
-            self.stage = match (self.mode, self.series.cleared) {
-                (Mode::Arcade, 6) => STAGES.iter().position(|&s| s == 62).unwrap_or_default(),
-                (Mode::Arcade, 7) => STAGES.iter().position(|&s| s == 160).unwrap_or_default(),
-                _ => (self.stage + 1) % STAGES.len(),
-            };
+            self.go_there();
         }
         true
+    }
+    /// To the arena the mode names, if it does.
+    fn go_there(&mut self) {
+        if let Some(at) = self.series.stage.and_then(|stage| STAGES.iter().position(|&s| s == stage)) {
+            self.stage = at;
+        }
     }
     fn end_cinema(&mut self, all: bool) {
         let ended = self.cinema.take();
@@ -667,11 +668,8 @@ impl Play {
                             return false;
                         }
                         if self.mode.single() && self.ready[0] {
-                            let mut opponent = (self.picks[0] + 2) % self.names.len();
-                            if self.mode == Mode::Arcade {
-                                opponent = arcade_opponent(self.picks[0], 0).unwrap_or(opponent);
-                            }
-                            self.pick(1, opponent);
+                            let hero = Pick { fighter: self.picks[0], outfit: self.outfits[0] };
+                            self.series.enter(self.mode, self.variant, hero, kumite_sdk::now());
                             self.ready[1] = true;
                         }
                         if self.ready == [true; 2] {
@@ -681,8 +679,11 @@ impl Play {
                                     self.outfits[i] = lead.outfit;
                                 }
                             }
-                            if !self.fixed_stage && (self.mode.single() || !self.settings.stages) {
-                                // The original's order of arenas is not known; the last two of Arcade are kept for it.
+                            if !self.fixed_stage && self.mode.single() {
+                                self.go_there();
+                                return true;
+                            }
+                            if !self.fixed_stage && !self.settings.stages {
                                 self.spot = 0;
                                 self.arena();
                                 return true;
@@ -1361,7 +1362,7 @@ mod mode_tests {
         assert!(g.choose(0, Key::Start));
         load(&mut g)?;
         assert_eq!(g.picks, [0, 14]);
-        assert_eq!(g.fight.as_ref().unwrap().actors[0].life, 88);
+        assert_eq!(g.fight.as_ref().unwrap().actors[0].life, 88 + 104);
         result(&mut g, 0, 7);
         assert!(!g.choose(0, Key::Start));
         assert!(g.screen == Screen::Roster && g.fight.is_none());
@@ -1504,7 +1505,7 @@ mod mode_tests {
             g.fight.as_mut().unwrap().finished = 31;
             assert!(g.choose(0, Key::Start));
             load(&mut g)?;
-            assert_eq!(g.fight.as_ref().unwrap().actors[0].life, 33 + LIFE / 4);
+            assert_eq!(g.fight.as_ref().unwrap().actors[0].life, 33 + (rules::route::survival_heal(n, 1.) * LIFE as f32) as i32);
         }
         result(&mut g, 1, LIFE);
         assert!(!g.choose(0, Key::Start));

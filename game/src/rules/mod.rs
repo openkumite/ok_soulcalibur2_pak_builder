@@ -19,6 +19,7 @@ pub mod arena;
 pub mod data;
 pub mod feet;
 pub mod guest;
+pub mod route;
 pub mod series;
 use anyhow::Result;
 use data::{Animation, Frame, Style};
