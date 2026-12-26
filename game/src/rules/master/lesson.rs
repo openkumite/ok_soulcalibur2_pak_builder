@@ -119,8 +119,7 @@ impl Lesson {
             // shortcut: any clash of the fighters' own Guard Impacts counts; tell them apart once the original is compared
             6 => mine.is_some_and(|h| h.deflected),
             7 => his.is_some_and(|h| h.deflected),
-            // shortcut: the buttons count, as the fight has no Soul Charge yet; ask for the charge once it has
-            _ => me.input.buttons() & 7 == 7,
+            _ => me.action == Action::Charge,
         };
         if done {
             (self.turn, self.talk) = (Turn::Reply, TALK);

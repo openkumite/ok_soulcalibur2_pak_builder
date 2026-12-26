@@ -25,7 +25,7 @@ impl Fight {
         self.right.to_array().map(f32::to_bits).hash(&mut h);
         self.pair.as_ref().map(super::grapple::Pair::hash_fields).hash(&mut h);
         for p in &self.actors {
-            (p.slot, p.style.owner, p.action, p.frame, p.life, p.landed, &p.input, p.follow, p.stance_follow, p.queue).hash(&mut h);
+            (p.slot, p.style.owner, p.action, p.frame, p.life, p.landed, &p.input, p.follow, p.stance_follow, p.queue, p.charge, p.charge_broken).hash(&mut h);
             (p.position.to_array().map(f32::to_bits), p.elevation.to_bits(), p.yaw.to_bits(), p.fall_distance.to_bits()).hash(&mut h);
             p.travel.hash(&mut h);
             p.response.hash_fields().hash(&mut h);

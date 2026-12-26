@@ -1,4 +1,5 @@
 //! Local Soulcalibur II simulation driven by PS2 motions and command records.
+mod charge;
 mod checksum;
 mod collision;
 mod commands;
@@ -67,6 +68,7 @@ pub enum Action {
     Strike(usize),
     Jump(usize),
     Reach(usize),
+    Charge,
     Throwing,
     Recover,
     Thrown,
@@ -107,6 +109,8 @@ pub struct Actor {
     follow: Option<routes::Link>,
     stance_follow: Option<routes::Link>,
     queue: Option<BufferedAttack>,
+    charge: charge::Charge,
+    charge_broken: bool,
 }
 impl Actor {
     pub fn world(&self) -> Mat4 {
@@ -146,6 +150,8 @@ impl Actor {
             follow: None,
             stance_follow: None,
             queue: None,
+            charge: Default::default(),
+            charge_broken: false,
         })
     }
     fn advance_style(&mut self) {
@@ -166,6 +172,7 @@ impl Actor {
             Action::Jump(i) => &self.style.jump[i],
             Action::Reach(i) => &self.style.throws[i].reach,
             Action::Throwing | Action::Thrown | Action::Recover => &self.style.idle,
+            Action::Charge => &self.style.charge,
             Action::Repel => &self.style.defense[0],
             Action::Parry => &self.style.defense[1],
             Action::Repelled => &self.style.defense[2],
@@ -212,6 +219,7 @@ impl Actor {
         self.travel = Default::default();
         self.follow = None;
         self.stance_follow = None;
+        self.charge_broken = false;
         if action == Action::Hurt {
             self.queue = None;
         }
@@ -235,6 +243,10 @@ impl Actor {
             }
         }
         self.swing.clear();
+    }
+    /// From the grip to the point of the drawn weapon.
+    pub fn blade(&self) -> Option<[Vec3; 2]> {
+        collision::trail(self, 0x00f0_0000)
     }
     fn active(&self) -> Option<usize> {
         if let Action::Strike(i) = self.action {
@@ -271,6 +283,16 @@ impl Actor {
             q.age += 1
         }
         self.frame += 1;
+        self.charge.wane();
+        if self.action == Action::Charge {
+            if self.gather(key) || key.is_some_and(|k| k.buttons == 7) {
+                return;
+            }
+        } else if key.is_some_and(|k| k.buttons == 7) && (self.action.free() || matches!(self.action, Action::Strike(_)) && self.frame <= 4) {
+            // (three buttons seldom go down in one tick: the first one's attack gives way)
+            self.begin_charge();
+            return;
+        }
         if key.is_some_and(|k| self.ground_attack(k)) {
             return;
         }
@@ -821,6 +843,7 @@ impl Fight {
                     continue;
                 }
                 let Some((guard, deflected)) = defense(defender.action, defender.frame, hit.level) else { continue };
+                let guard = guard && !(hit.breaks_guard && p.charge.level == 3);
                 let drilled = self.training && i == 0;
                 let guard = guard && !(drilled && self.open);
                 // At the first active frame a falling target may already
@@ -829,16 +852,17 @@ impl Fight {
                 let first_air_sample = p.frame == hit.start && defender.airborne();
                 let prev = if active_next[i] && p.frame > 0 && !first_air_sample { [last[i].as_ref(), last[1 - i].as_ref()] } else { [None, None] };
                 let Some(point) = collision::contact(p, defender, hit.mask, prev) else { continue };
+                let (percent, counter) = p.charge.blow().map_or((100, None), |(percent, counter)| (percent, Some(counter)));
                 contacts[i] = Some((
                     hit.blow,
-                    defender.counterable() || drilled && self.counter && defender.action != Action::Hurt && !defender.downed(),
+                    counter.unwrap_or(defender.counterable() || defender.aura().is_some()) || drilled && self.counter && defender.action != Action::Hurt && !defender.downed(),
                     Impact {
                         contact: Some(point),
                         pose: defender.pose(),
                         world: defender.world(),
                         toward_attacker: if i == 0 { -direction } else { direction },
                         level: hit.level,
-                        damage: hit.damage,
+                        damage: (hit.damage * percent + 50) / 100,
                         guarded: guard,
                         deflected,
                         age: 0,
@@ -863,6 +887,7 @@ impl Fight {
             hit.damage = damage;
             let guard = hit.guarded;
             self.actors[i].landed = true;
+            self.actors[i].charge = Default::default();
             if hit.deflected {
                 let repel = self.actors[1 - i].action == Action::Repel;
                 let attacker = &mut self.actors[i];

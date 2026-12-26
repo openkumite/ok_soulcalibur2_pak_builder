@@ -222,10 +222,8 @@ fn scene(game: &Play, b: &Board, fight: &Fight, cut: Cut) {
         b.dim([640., 355., 560., 380.], band);
         b.text(SMALL, 0, [320., 357.], 1., tone(0x80, 0x80, 0x93, 0x80), line);
     }
-    if let Shot::Entrance(side) = cut.shot
-        && game.mode == Mode::WeaponMaster
-    {
-        super::atlas::entrance(b, game, side);
+    if game.mode == Mode::WeaponMaster && matches!(cut.shot, Shot::Arena | Shot::Entrance(_)) {
+        super::atlas::entrance(b, game, cut.shot);
     }
     let y = if line.is_some() { 300. } else { 340. };
     match cut.shot {

@@ -291,6 +291,8 @@ pub struct Attack {
     pub(super) orbit: Option<std::ops::RangeInclusive<usize>>,
     pub mask: u32,
     pub level: Level,
+    /// Unblockable with a full Soul Charge.
+    pub(super) breaks_guard: bool,
 }
 pub struct Style {
     pub(super) reactions: super::reaction::Reactions,
@@ -319,6 +321,7 @@ pub struct Style {
     pub(super) floor_entries: Vec<super::ground::FloorEntry>,
     pub(super) jump: [Animation; 3],
     pub(super) defense: [Animation; 4],
+    pub(super) charge: Animation,
 }
 fn half(b: &[u8], a: usize) -> Result<usize> {
     Ok(u16::from_le_bytes(b.get(a..a + 2).context("truncated move table")?.try_into()?) as usize)
@@ -525,6 +528,7 @@ impl Style {
                 duration,
                 mask,
                 level,
+                breaks_guard: hits.get(hit * 96 + 78..hit * 96 + 80).is_some_and(|b| b[1] & 0x80 != 0 && b != [0xff; 2]),
             });
         }
         let durations: Vec<_> = strikes.iter().map(|s| s.clip.clock.position(s.duration) / 100).collect();
@@ -630,6 +634,7 @@ impl Style {
             turned,
             jump: [clip(35)?, clip(36)?, clip(37)?],
             defense,
+            charge: clip(137)?,
             throws,
             rig,
             collision,

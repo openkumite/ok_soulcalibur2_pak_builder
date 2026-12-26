@@ -545,6 +545,7 @@ impl Scene {
             if let Some(hit) = &fight.impacts[i] {
                 self.effects.contact(i, hit, &p.body.model, &mut cam, r.aspect)?;
             }
+            self.effects.aura(actor, &p.body.model, &mut cam)?;
             if fight.finished < 5
                 && let Action::Strike(id) = actor.action
                 && actor.style.strikes[id].mask & 0x00f0_0000 != 0

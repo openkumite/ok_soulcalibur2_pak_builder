@@ -629,7 +629,7 @@ mod tests {
                     super::super::Action::Strike(id) if fight.actors[1].frame + 5 == fight.actors[1].style.strikes[id].start => Pad { buttons: 8, ..toward },
                     _ => Pad::default(),
                 },
-                _ => Pad { buttons: 7, ..Default::default() },
+                _ => near(9., 7),
             };
             fight.step([pad, Pad::default()]);
             if fight.result.is_some() {
