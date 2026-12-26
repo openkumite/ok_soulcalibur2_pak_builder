@@ -499,7 +499,7 @@ pub(super) fn flames(mode: Mode) -> [u8; 3] {
     }
 }
 /// A fighter's first picture in the bank of tiles, one for each costume.
-fn tile(fighter: usize, costume: usize) -> usize {
+pub(super) fn tile(fighter: usize, costume: usize) -> usize {
     const FIRST: [usize; 24] = [0, 3, 6, 9, 11, 14, 17, 20, 22, 25, 27, 30, 34, 36, 39, 42, 47, 49, 45, 33, 53, 59, 65, 51];
     let first = FIRST[fighter];
     let next = FIRST.iter().copied().filter(|&n| n > first).min().unwrap_or(71);
@@ -521,7 +521,7 @@ pub(super) fn shape(fighter: usize, costume: usize) -> usize {
 const FRAME: usize = 71;
 const MASK: usize = 72;
 const QUESTION: usize = 73;
-const LOCKED: usize = 74;
+pub(super) const LOCKED: usize = 74;
 
 /// The flames and the coming shapes at the sides of the select screens.
 fn sides(b: &mut Board<'_>, lineup: &super::view::Lineup, tick: usize, color: [u8; 3], names: usize) -> Result<()> {

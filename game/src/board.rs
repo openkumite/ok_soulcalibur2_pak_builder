@@ -122,6 +122,8 @@ fn steps(text: &str) -> Vec<Step> {
                     1 => &[0x96],
                     3 => &[0x94],
                     5 => &[0xb5],
+                    6 => &[0x93],
+                    7 => &[0x92],
                     4 => &[0x90, 0x91][..],
                     _ => &b[i..=i],
                 }
@@ -389,6 +391,25 @@ impl<'a> Board<'a> {
     pub fn lines(&self, [x, y]: [f32; 2], step: f32, color: C, text: &str) {
         for (i, line) in text.lines().enumerate() {
             self.text(SMALL, -1, [x, y + step * i as f32], 1., color, line);
+        }
+    }
+    /// Lines of the small letters whose colours change within: `#1` yellow, `#2` orange, `#0` back to `color`.
+    pub fn coded(&self, [x, y]: [f32; 2], step: f32, color: C, text: &str) {
+        let mut ink = color;
+        for (i, line) in text.lines().enumerate() {
+            let mut pen = x;
+            for (j, part) in line.split('#').enumerate() {
+                let code = part.as_bytes().first().filter(|c| j > 0 && c.is_ascii_digit());
+                ink = match code {
+                    Some(b'1') => tone(0x80, 0x80, 0, 0x80),
+                    Some(b'2') => tone(0x80, 0x4c, 0x0c, 0x80),
+                    Some(_) => color,
+                    None => ink,
+                };
+                let part = &part[usize::from(code.is_some())..];
+                self.text(SMALL, -1, [pen, y + step * i as f32], 1., ink, part);
+                pen += self.width(SMALL, 1., part);
+            }
         }
     }
     /// The scale, no more than `scale`, at which a name is no wider than `width`.
