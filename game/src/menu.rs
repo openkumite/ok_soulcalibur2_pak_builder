@@ -2,6 +2,7 @@
 use super::{
     board::{flat, tone, Board, MIDDLE, SMALL},
     cinema,
+    records::List,
     roster::{self, GRID, RANDOM},
     Mode, Play, Screen, STAGES,
 };
@@ -325,20 +326,10 @@ impl Play {
             _ => {}
         }
     }
-    pub(super) fn records_key(&mut self, key: Key) {
-        match key {
-            Key::Left | Key::Up => self.row = (self.row + RECORDS.len() - 1) % RECORDS.len(),
-            Key::Right | Key::Down => self.row = (self.row + 1) % RECORDS.len(),
-            _ if backs(key) || confirms(key) => self.screen = Screen::Mode,
-            _ => {}
-        }
-    }
 }
 
-const RECORDS: [&str; 4] = ["Time Attack  Standard", "Time Attack  Alternative", "Time Attack  Extreme", "Survival"];
-
 /// The clouds behind the menus, across the whole window.
-fn clouds(b: &mut Board<'_>, tick: usize) -> Result<()> {
+pub(super) fn clouds(b: &mut Board<'_>, tick: usize) -> Result<()> {
     let beyond = b.beyond();
     let (left, right) = (-beyond[0], 640. + beyond[0]);
     b.fill([left, -beyond[1], right, 448. + beyond[1]], C::BLACK);
@@ -355,12 +346,12 @@ fn clouds(b: &mut Board<'_>, tick: usize) -> Result<()> {
 /// What lies behind a new game's name.
 pub(super) fn entry(b: &mut Board<'_>, tick: usize) -> Result<()> {
     clouds(b, tick)?;
-    head(b, ROSTER, 3)
+    head(b, 0.)
 }
 /// The bronze head of a menu, mirrored in the middle.
-fn head(b: &mut Board<'_>, record: usize, index: usize) -> Result<()> {
-    b.image(record, index, [0., 0., 320., 96.], [0., 0., 320., 96.], C::WHITE)?;
-    b.image(record, index, [320., 0., 640., 96.], [320., 0., 0., 96.], C::WHITE)
+pub(super) fn head(b: &mut Board<'_>, y: f32) -> Result<()> {
+    b.image(ROSTER, 3, [0., y, 320., y + 96.], [0., 0., 320., 96.], C::WHITE)?;
+    b.image(ROSTER, 3, [320., y, 640., y + 96.], [320., 0., 0., 96.], C::WHITE)
 }
 pub(super) fn foot(b: &mut Board<'_>, top: f32) {
     let [x, _] = b.beyond();
@@ -426,7 +417,7 @@ pub fn mode(game: &mut Play, p: &Painter) -> Result<()> {
         let more = if matches!(go, Go::Open(_)) { " \u{1}" } else { "" };
         b.text(MIDDLE, -1, [271. + x, 89. + y], 1., if chosen == Some(i) { yellow } else { grey }, &format!("{name}{more}"));
     }
-    head(&mut b, ROSTER, 3)?;
+    head(&mut b, 0.)?;
     b.text(MIDDLE, 0, [320., 25.], 1., C::WHITE, "MODE SELECT");
     let help = menu.chosen().1;
     foot(&mut b, if help.contains('\n') { 378. } else { 392. });
@@ -473,38 +464,6 @@ pub fn settings(game: &mut Play, p: &Painter) -> Result<()> {
     b.lines([20., 381.], 22., C::WHITE, &format!("{what}\n{value}"));
     b.button(1, [552.5, 402.5]);
     b.text(SMALL, -1, [571., 404.], 1., C::WHITE, "Back");
-    Ok(())
-}
-
-pub fn records(game: &mut Play, p: &Painter) -> Result<()> {
-    let mut b = Board::new(p, &mut game.art, &game.root);
-    clouds(&mut b, game.tick)?;
-    let [beyond, _] = b.beyond();
-    b.window([-beyond - 4., 25., 644. + beyond, 59.]);
-    b.text(MIDDLE, -1, [46., 33.], 1., C::WHITE, "Records");
-    b.window([60., 84., 580., 370.]);
-    b.text(MIDDLE, 0, [320., 92.], 1., tone(0x80, 0x80, 0, 0x80), &format!("\u{3}  {}  \u{1}", RECORDS[game.row]));
-    let survival = game.row == 3;
-    let mut best: Vec<(usize, u32)> = if survival {
-        game.records.survival.iter().filter(|r| r.1 > 0).map(|r| (r.0, r.1)).collect()
-    } else {
-        game.records.times(game.row).iter().enumerate().filter(|r| r.1 .0 != u32::MAX).map(|(i, r)| (i, r.0)).collect()
-    };
-    if !survival {
-        best.sort_by_key(|r| r.1);
-    }
-    if best.is_empty() {
-        b.text(SMALL, 0, [320., 210.], 1., tone(0x60, 0x60, 0x60, 0x80), "Nothing has been acquired yet.");
-    }
-    for (i, (fighter, value)) in best.into_iter().take(10).enumerate() {
-        let y = 128. + 23. * i as f32;
-        b.text(SMALL, 1, [130., y], 1., tone(0, 0x7c, 0, 0x80), &(i + 1).to_string());
-        b.text(SMALL, -1, [160., y], 1., C::WHITE, &game.names[fighter]);
-        let value = if survival { format!("{value} WINS") } else { super::hud::time(value) };
-        b.text(SMALL, 1, [540., y], 1., C::WHITE, &value);
-    }
-    foot(&mut b, 392.);
-    b.foot("View game records.", false);
     Ok(())
 }
 
@@ -609,7 +568,7 @@ pub fn select(game: &mut Play, p: &Painter) -> Result<()> {
     b.image(ROSTER, 2, [152., 0., 488., 448.], [0., 0., 336., 448.], C::WHITE)?;
     b.image(ROSTER, 1, [0., 0., 16., 448.], [16., 0., 0., 448.], C::WHITE)?;
     b.image(ROSTER, 1, [624., 0., 640., 448.], [0., 0., 16., 448.], C::WHITE)?;
-    head(&mut b, ROSTER, 3)?;
+    head(&mut b, 0.)?;
     for (cell, &fighter) in GRID.iter().enumerate() {
         let (c, r) = ((cell % 4) as f32, (cell / 4) as f32);
         let seat = (0..2).rev().find(|&s| (s == 0 && !game.sizing || two) && cursors[s] == fighter);
@@ -660,10 +619,11 @@ pub fn select(game: &mut Play, p: &Painter) -> Result<()> {
         for (i, line) in lines.iter().enumerate() {
             b.text(MIDDLE, 0, [523., 130.5 + 40. * i as f32], 1.1, soft, line);
         }
+        let best = |list| game.records.best(list, game.picks[0]);
         let best = match game.mode {
-            Mode::Survival => game.records.survival.first().filter(|r| r.1 > 0).map(|r| format!("{} WINS", r.1)),
-            Mode::TimeAttack => game.records.times(game.variant).get(game.picks[0]).filter(|r| r.0 != u32::MAX).map(|r| super::hud::time(r.0)),
-            _ => None,
+            Mode::Survival => best(List::Survival).map(|r| format!("{} WINS", r.count)),
+            Mode::Arcade | Mode::Team => None,
+            mode => List::of(mode, game.variant).and_then(best).map(|r| super::hud::time(r.ticks)),
         };
         if let Some(best) = best {
             b.text(MIDDLE, 0, [523., 146. + 40. * lines.len() as f32], 1., soft, &best);
@@ -776,7 +736,7 @@ pub fn arenas(game: &mut Play, p: &Painter) -> Result<()> {
         let mix = |from: f32| (from + (135. - from) * near) as u8;
         b.image(ROSTER, REEL[index].0, [248., y, 392., y + 112.], [0., 0., 144., 112.], tone(mix(92.), mix(88.), mix(110.), 0x80))?;
     }
-    head(&mut b, ROSTER, 3)?;
+    head(&mut b, 0.)?;
     b.image(ROSTER, 14, [152., 0., 488., 64.], [0., 0., 336., 64.], C::WHITE)?;
     let glow = (0x90 as f32 + 0x10 as f32 * (tick as f32 * 0.15).sin()) as u8;
     let glow = tone(glow, glow, glow, 0x80);

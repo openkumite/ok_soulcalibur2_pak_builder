@@ -170,7 +170,11 @@ impl<'a> Board<'a> {
     }
     /// `from`: texels, its sides swapped for a mirrored picture.
     pub fn image(&mut self, record: usize, index: usize, r: [f32; 4], from: [f32; 4], tint: C) -> Result<()> {
-        let (id, size) = self.art.picture(self.root, record, 0, index)?;
+        self.picture([record, 0, index], r, from, tint)
+    }
+    /// A picture by its record, section and number.
+    pub fn picture(&mut self, [record, section, index]: [usize; 3], r: [f32; 4], from: [f32; 4], tint: C) -> Result<()> {
+        let (id, size) = self.art.picture(self.root, record, section, index)?;
         self.p.image(id, self.rect(r), part(size, from), tint);
         Ok(())
     }

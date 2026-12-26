@@ -1,7 +1,7 @@
 //! Original US Sofdec movies and the illustrated Arcade epilogues.
 //! Timelines use the engine's 60 Hz clock, independent of redraw rate.
 use super::{
-    board::Board,
+    board::{Board, MIDDLE},
     hud::Art,
     tale::{self, Tale},
     Key,
@@ -15,8 +15,17 @@ use std::{
     sync::Arc,
 };
 
-const PAGE: usize = 360;
-const FADE: usize = 24;
+/// How long a caption lasts, and how long it takes to come and, over the next one, to go.
+const PAGE: usize = 480;
+const FADE: usize = 128;
+/// When the last picture goes, and the end.
+const LAST: usize = 4 * PAGE + 240;
+const END: usize = LAST + FADE + 60;
+/// How far what is there `from` one tick `to` another is seen.
+fn seen(tick: usize, from: usize, to: usize) -> f32 {
+    let part = |t: usize| (tick.saturating_sub(t) as f32 / FADE as f32).min(1.);
+    part(from) - part(to)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Item {
@@ -62,11 +71,8 @@ fn captions(b: &[u8], index: usize) -> Result<Vec<String>> {
         let at = start.checked_add(u32_at(b, 8 + i * 4)?).context("story offset")?;
         let bytes = b.get(at..).context("missing story line")?;
         let text = std::str::from_utf8(&bytes[..bytes.iter().position(|&v| v == 0).context("unterminated story line")?])?.trim();
-        if !text.is_empty() && !out.last().is_some_and(|s: &String| s == text) {
-            out.push(text.to_owned())
-        }
+        out.push(text.to_owned());
     }
-    ensure!(!out.is_empty(), "empty story");
     Ok(out)
 }
 
@@ -118,6 +124,8 @@ pub(super) struct Player {
     pixels: Option<Picture>,
     texture: Option<Texture>,
     sound: Option<audio::Pcm>,
+    /// Its last picture stays.
+    pub waits: bool,
 }
 impl Player {
     pub fn new(root: &Path, item: Item) -> Result<Box<Self>> {
@@ -130,7 +138,7 @@ impl Player {
             }
         };
         kumite_fs::prefetch(&paths);
-        Ok(Box::new(Self { item, paths, next: None, media: Media::Loading, tick: 0, decoded: 0, pixels: None, texture: None, sound: None }))
+        Ok(Box::new(Self { item, paths, next: None, media: Media::Loading, tick: 0, decoded: 0, pixels: None, texture: None, sound: None, waits: false }))
     }
     pub fn finale(root: &Path, fighter: usize) -> Result<Box<Self>> {
         let mut out = Self::new(root, Item::Movie(2))?;
@@ -183,11 +191,12 @@ impl Player {
         self.seek(self.tick + 1)
     }
     pub fn seek(&mut self, tick: usize) -> Result<bool> {
+        let tick = if self.waits { tick.min(LAST) } else { tick };
         match &mut self.media {
             Media::Loading => return Ok(false),
             Media::Tale(tale) => return Ok(tale.step()),
             Media::Book(pages) => {
-                if tick / PAGE >= pages.lines.len() {
+                if tick >= END {
                     return Ok(true);
                 }
                 let image = usize::from(tick >= 2 * PAGE);
@@ -244,20 +253,21 @@ impl Player {
         let aspect = if self.item == Item::Movie(0) { 16. / 9. } else { 4. / 3. };
         let h = screen.height().min(screen.width() / aspect);
         let rect = Rect::from_center_size(screen.center(), vec2(h * aspect, h));
-        let tint = if matches!(self.media, Media::Book(_)) {
-            let local = self.tick % (2 * PAGE);
-            Color32::from_gray((255 * local.min(2 * PAGE - local).min(FADE) / FADE) as u8)
-        } else {
-            Color32::WHITE
+        let Media::Book(book) = &self.media else {
+            p.image(tex.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
+            return Ok(());
         };
-        p.image(tex.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), tint);
-        if let Media::Book(book) = &self.media {
-            let text = &book.lines[self.tick / PAGE];
-            let local = self.tick % PAGE;
-            let alpha = (255 * local.min(PAGE - local).min(FADE) / FADE) as u8;
-            let size = h * 0.035;
-            let loc = pos2(rect.center().x, rect.top() + h * 0.866);
-            p.text(loc, Align2::CENTER_CENTER, text, FontId::proportional(size), Color32::from_rgba_unmultiplied(255, 244, 211, alpha));
+        let from = if self.decoded == 1 { 0 } else { 2 * PAGE };
+        let to = if self.decoded == 1 { PAGE } else { LAST };
+        p.image(tex.id(), rect, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE.gamma_multiply(seen(self.tick, from, to)));
+        let b = Board::new(p, art, root);
+        for (i, line) in book.lines.iter().enumerate() {
+            let alpha = seen(self.tick, i * PAGE, (i + 1) * PAGE);
+            if alpha > 0. {
+                for (row, text) in line.lines().enumerate() {
+                    b.text(MIDDLE, 0, [320., 349.5 + 20. * row as f32], 0.8, Color32::WHITE.gamma_multiply(alpha), text);
+                }
+            }
         }
         Ok(())
     }
@@ -276,7 +286,7 @@ mod tests {
         data[0] = 1;
         data[4] = 4;
         data[24] = b'A';
-        assert_eq!(captions(&data, 0).unwrap(), ["A"]);
+        assert_eq!(captions(&data, 0).unwrap(), ["A"; 4]);
         assert!(captions(&data[..25], 0).is_err());
         data[8..12].fill(255);
         assert!(captions(&data, 0).is_err());
@@ -296,7 +306,10 @@ mod tests {
             assert_eq!(player.decoded, 2);
             assert!(!player.input(Key::Left));
             assert_eq!(player.decoded, 1);
-            assert!(player.seek(PAGE * 4)?);
+            player.waits = true;
+            assert!(!player.seek(LAST + 1)? && player.tick == LAST);
+            player.waits = false;
+            assert!(player.seek(END)?);
         }
         Ok(())
     }

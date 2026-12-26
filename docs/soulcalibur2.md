@@ -28,7 +28,11 @@ For either team mode, Character Select first asks for the team size: Left and Ri
 
 The ladders are the US program's own. Arcade's first six opponents are drawn from a list for each match, without the one kept for the seventh and those already met, and each is fought in the first of their preferred arenas that has not been seen. The seventh match is against the hero's [designated opponent](https://gamefaqs.gamespot.com/ps2/471044-soulcalibur-ii/faqs/23625) in [Ostrheinsburg Chapel](https://soulcalibur.fandom.com/wiki/Ostrheinsburg_Chapel), the eighth against Inferno. Time Attack's Standard, Alternative and Extreme have fixed opponents and arenas. Survival has 50 opponents, moves to another arena every five, and gives life back after each win by the opponent's number and the time left. Team Battle has five teams of three, the last with Inferno; its survivors keep their life as it is, while those of VS Team Battle get some back. How hard the CPU plays on each stage and Inferno's behaviour are provisional. See the [US manual](https://www.videogamemanual.com/PS2/Soul%20Calibur%20II%20%28USA%29.pdf#page=6) for the original modes.
 
-Time Attack counts live simulation frames at 60 Hz. Loading, round results and menu time are excluded. The character picker shows the selected fighter’s fastest completed run. It also shows the longest Survival streak. Records in Options lists the best results. Records use `openkumite_pak_sc2-records`. An older `openkumite_save_sc2.json` is read until the first new record. Headless captures leave them alone.
+Time Attack counts live simulation frames at 60 Hz. Loading, round results and menu time are excluded. The character picker shows the selected fighter’s fastest completed run. It also shows the longest Survival streak. Records use `openkumite_pak_sc2-records`. An older `openkumite_save_sc2.json` is read until the first new record. Headless captures leave them alone.
+
+Records in Options has the original's pages: how often each fighter was used, the matches of VS Battle won, lost and drawn, and a ranking for Arcade, each Time Attack, Survival and Team Battle. A list keeps one run for each fighter. Before anyone has played it holds the program's own times, from 20'07"65 on, each a minute behind the one before (three wins in Survival); a run counts when it beats its fighter's. The fighters who must be unlocked stand in the order of the program's list. Online matches are not counted. Survival runs kept by an earlier version have no time. The pages of the Extra modes come with those modes.
+
+After a run that is a new record its player gives a name of up to ten letters in one line at the top: Up and Down pass the letters, confirm takes one, back writes a space, the arrow takes the last one back, and E or Start ends. A blank name becomes the fighter's, and the count from 99 ends it too. In Arcade the ending goes on meanwhile. The original's other modes ask on a screen with the run's results, which is still missing here: they ask over the arena. The ranking follows, from the last to the first, and after a lost run or Arcade the title screen.
 
 Movement follows OpenKumite’s controller bindings. The first three buttons are horizontal attack (A), vertical attack (B) and kick (K). The fourth is guard (G). Directions are relative to the opponent. Start pauses or resumes outside Time Attack and Survival. If the game pauses on losing focus, press Start to resume in any mode. At a match result, press Start to continue. Back returns to character selection.
 
@@ -246,9 +250,9 @@ On the title screen, press Left or Right to choose the console or Arcade opening
 
 Weapon Master's opening follows New Game, and its ending with the staff roll follows the first clear of the last chapter's last mission. Both play the program's own timetables, need a pak made since those are kept, and can be seen in Museum → Demo Theater with the three films (`--movie 0` to `4`). The staff roll's layout is read from the program and was not compared with a picture of the original.
 
-Clearing Arcade plays the shared finale. For 20 fighters, the game then shows the two original illustrations and English text from the US pack. Inferno, Lizardman, Assassin and Berserker have no individual page set on this disc. They return to selection after the shared film.
+Clearing Arcade plays the shared finale. For 20 fighters, the game then shows the two original illustrations and English text from the US pack. Inferno, Lizardman, Assassin and Berserker have no individual page set on this disc. GAME OVER, the ranking and the title screen follow.
 
-During playback, Start skips the current item. Back leaves the entire sequence. Use Left and Right to turn pages or wait for automatic advance. The engine decodes the movies and their stereo ADX soundtracks locally. An existing complete pack works without another conversion. The ending page timing, fades and background track are provisional.
+During playback, Start skips the current item. Back leaves the entire sequence. Use Left and Right to turn pages or wait for automatic advance. The engine decodes the movies and their stereo ADX soundtracks locally. An existing complete pack works without another conversion. The times and fades of an ending's four captions and two pictures were measured with Talim's in the original. The background track is provisional. The original then announces what the run has unlocked, which is still missing.
 
 ## Entrances and victories
 
@@ -344,7 +348,7 @@ cargo test --release -p soulcalibur2_pak --lib soulcalibur2 -- --ignored --nocap
 cargo test --release -p soulcalibur2_pak -- --ignored --nocapture
 ```
 
-Use a fresh save directory for the record test. The private mode tests exercise two independent controllers, the lead fighters in arena selection, replacements, the Arcade finale and saving both records. The ordinary launch tests use synthetic pack inventories and require no disc.
+Use a fresh save directory for the record test. The private mode tests exercise two independent controllers, the lead fighters in arena selection, replacements, the Arcade finale with its name entry and saving both records. The ordinary launch tests use synthetic pack inventories and require no disc.
 
 ## Hand motion
 
