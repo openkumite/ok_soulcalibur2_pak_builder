@@ -313,8 +313,7 @@ fn hits(b: &mut Board, fight: &Fight, marks: [Option<glam::Vec2>; 2]) {
 
 pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
     if let Some(player) = &mut game.cinema {
-        player.paint(p);
-        return Ok(());
+        return player.paint(p, &mut game.art, &game.root);
     }
     match game.screen {
         Screen::Master => return super::atlas::paint(game, p),
@@ -390,7 +389,7 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
             let image = game.art.image(&game.root, 12)?;
             let b = Board::new(p, &mut game.art, &game.root);
             p.image(image, b.rect([0., 0., 640., 448.]), Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), C::WHITE);
-            b.namco();
+            b.namco(392.);
             if blinks(game.tick) {
                 b.spaced(SMALL, 0, [320., 280.], "PRESS START");
             }

@@ -179,6 +179,17 @@ impl<'a> Board<'a> {
         self.p.light(id, self.rect(r), part(size, from), tint);
         Ok(())
     }
+    /// A picture (its record and number) as large as it is, or as `size`, as far as it lies within `clip`.
+    pub fn piece(&mut self, (record, index): (usize, usize), [x, y]: [f32; 2], size: Option<[f32; 2]>, clip: [f32; 4], tint: C) -> Result<()> {
+        let (id, texels) = self.art.picture(self.root, record, 0, index)?;
+        let [w, h] = size.unwrap_or(texels.map(|v| v as f32));
+        let [left, top, right, bottom] = [x.max(clip[0]), y.max(clip[1]), (x + w).min(clip[2]), (y + h).min(clip[3])];
+        if left < right && top < bottom {
+            let from = Rect::from_min_max(pos2((left - x) / w, (top - y) / h), pos2((right - x) / w, (bottom - y) / h));
+            self.p.image(id, self.rect([left, top, right, bottom]), from, tint);
+        }
+        Ok(())
+    }
     /// A picture of the portrait bank.
     pub fn tile(&mut self, index: usize, r: [f32; 4], tint: C) -> Result<()> {
         let (id, size) = self.art.picture(self.root, 5, 2, index)?;
@@ -312,10 +323,11 @@ impl<'a> Board<'a> {
             self.p.image(sheet.id(), self.rect([x, y, x + 39., y + 21.]), part(font::SHEET_SIZE, [u, v, u + 38., v + 20.]), color);
         }
     }
-    /// Namco's sign, six letters of the sheet.
-    pub fn namco(&self) {
+    /// Namco's sign, six letters of the sheet, `y` their top.
+    pub fn namco(&self, y: f32) {
         if let Some(sheet) = self.art.letters().and_then(|l| l.ink(CRIMSON)) {
-            for (i, [x, y]) in [[237.5, 392.], [268.5, 392.], [306.5, 392.], [343.5, 392.], [374.5, 392.], [397.5, 390.]].into_iter().enumerate() {
+            for (i, x) in [237.5, 268.5, 306.5, 343.5, 374.5, 397.5].into_iter().enumerate() {
+                let y = if i == 5 { y - 2. } else { y };
                 let u = 11.5 + 44. * i as f32;
                 self.p.image(sheet.id(), self.rect([x, y, x + 43., y + 25.]), part(font::SHEET_SIZE, [u, 669.5, u + 43., 694.5]), C::WHITE);
             }
@@ -335,16 +347,28 @@ impl<'a> Board<'a> {
     }
     /// Letters of the small or middle face as wide as each other, as the game writes them in a match.
     pub fn spaced(&self, face: usize, across: i8, [x, y]: [f32; 2], text: &str) {
-        let Some((l, sheet)) = self.art.letters().and_then(|l| Some((l, l.ink(WHITE)?))) else {
+        let Some(l) = self.art.letters() else {
             return self.text(face, across, [x, y], 1., C::WHITE, text);
         };
-        let Face { cell: [w, h], glyphs } = &l.faces[face];
-        let [w, h] = [w, h].map(|v| f32::from(*v));
-        let left = x - text.len() as f32 * (w - 1.) * f32::from(across + 1) * 0.5;
+        let step = f32::from(l.faces[face].cell[0]) - 1.;
+        let left = x - text.len() as f32 * step * f32::from(across + 1) * 0.5;
         for (i, b) in text.bytes().enumerate() {
-            if let Some([u, v]) = glyphs[b as usize].at.map(|at| at.map(f32::from)) {
-                let x = left + i as f32 * (w - 1.);
-                self.p.image(sheet.id(), self.rect([x, y, x + w, y + h]), part(font::SHEET_SIZE, [u, v, u + w, v + h]), C::WHITE);
+            self.cell(face, [left + i as f32 * step, y], 1., C::WHITE, b);
+        }
+    }
+    /// One letter as it lies in its cell, `x` and `y` the cell's left and top.
+    pub fn cell(&self, face: usize, [x, y]: [f32; 2], scale: f32, color: C, letter: u8) {
+        let text = char::from(letter).to_string();
+        let Some((l, sheet)) = self.art.letters().and_then(|l| Some((l, l.ink(WHITE)?))) else {
+            return self.text(face, 0, [x + 24. * scale, y], scale, color, &text);
+        };
+        let Face { cell, glyphs } = &l.faces[face];
+        let [w, h] = cell.map(f32::from);
+        for step in steps(&text) {
+            if let Step::Letter(b) = step
+                && let Some([u, v]) = glyphs[b as usize].at.map(|at| at.map(f32::from))
+            {
+                self.p.image(sheet.id(), self.rect([x, y, x + w * scale, y + h * scale]), part(font::SHEET_SIZE, [u, v, u + w, v + h]), color);
             }
         }
     }
@@ -451,10 +475,10 @@ impl<'a> Board<'a> {
         self.text(TITLE, across, [x + 3., y + 4.], scale, tone(0x19, 0x19, 0, 0x6c), text);
         self.write(across, [x, y], Style { face: TITLE, scale: [scale; 2], ink: GOLD, color: C::WHITE, add: false }, text);
     }
-    /// A button of the pad (0 square, 1 triangle, 2 cross).
+    /// A button of the pad (0 square, 1 triangle, 2 cross, 3 start).
     pub fn button(&self, which: usize, [x, y]: [f32; 2]) {
         let Some(l) = self.art.letters() else { return };
-        let u = [43., 64., 85.][which];
+        let u = [43., 64., 85., 1.][which];
         self.p.image(l.buttons.id(), self.rect([x, y, x + 21., y + 21.]), part(l.buttons.size(), [u, 1., u + 21., 22.]), C::WHITE);
     }
     /// The foot of a menu: what the choice does, and the buttons.

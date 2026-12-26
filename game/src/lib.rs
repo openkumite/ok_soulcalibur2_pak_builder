@@ -13,6 +13,7 @@ mod hud;
 mod light;
 mod master;
 mod menu;
+mod naming;
 mod pause;
 mod performance;
 mod practice;
@@ -21,6 +22,7 @@ pub mod roster;
 pub mod rules;
 mod scenery;
 pub mod soundtrack;
+mod tale;
 pub mod view;
 mod voices;
 use crate::rules::{
@@ -268,6 +270,7 @@ impl Play {
         anyhow::ensure!(cpu_level.is_none_or(|level| (1..=10).contains(&level)), "--cpu-level expects 1 to 10");
         let team_size = opt("--team-size").map(str::parse::<usize>).transpose()?.unwrap_or(3);
         anyhow::ensure!((1..=mode.max_team()).contains(&team_size), "invalid team size");
+        let campaign = master::Campaign::new(root)?;
         let mut game = Self {
             root: root.to_owned(),
             polished: opt("--look") != Some("original"),
@@ -276,7 +279,7 @@ impl Play {
             screen,
             mode,
             variant: 0,
-            menu: menu::Menu::at(mode, 0),
+            menu: menu::Menu::at(mode, 0, campaign.profile.started()),
             settings: menu::Settings::load(),
             row: 0,
             entered: 0,
@@ -285,7 +288,7 @@ impl Play {
             cpu_level: cpu_level.unwrap_or_default(),
             picks,
             unlock_all,
-            campaign: master::Campaign::new(root)?,
+            campaign,
             skip_intro: flag("--no-intro"),
             outfits,
             p2_outfit_selected: opt("--p2-costume").is_some(),
@@ -319,7 +322,7 @@ impl Play {
             track: Default::default(),
             demo: None,
         };
-        if let Some(item) = opt("--movie").map(|v| v.parse::<usize>()).transpose()?.map(cinema::Item::Movie).or_else(|| flag("--ending").then_some(cinema::Item::Story(picks[0]))) {
+        if let Some(item) = opt("--movie").map(|v| v.parse::<usize>()).transpose()?.map(cinema::Item::numbered).or_else(|| flag("--ending").then_some(cinema::Item::Story(picks[0]))) {
             game.screen = Screen::Title;
             game.cinema = Some(cinema::Player::new(root, item)?);
         }
@@ -342,7 +345,7 @@ impl Play {
                 } else {
                     game.mission_opponent();
                 }
-            } else {
+            } else if !flag("--modes") {
                 if flag("--select") {
                     game.campaign.profile.hero = None;
                 } else {
@@ -902,10 +905,11 @@ impl Play {
             }
             movie.play_sound();
         } else {
-            let id = if self.cinema.is_some() {
-                75
+            let id = if let Some(movie) = &self.cinema {
+                movie.track()
             } else {
                 match self.screen {
+                    Screen::Master if matches!(self.campaign.view, master::View::Name(_) | master::View::Sign(_)) => 1,
                     Screen::Title | Screen::Mode | Screen::Settings | Screen::Records => 1,
                     Screen::Master | Screen::Roster | Screen::Arena | Screen::Meeting => 2,
                     Screen::Fight => {
@@ -947,7 +951,7 @@ impl Play {
             kumite_sdk::release_keys();
         }
         kumite_sdk::share_keyboard(self.mode.versus());
-        if let Some(Err(e)) = self.cinema.as_mut().map(|m| m.load(true)) {
+        if let Some(Err(e)) = self.cinema.as_mut().map(|m| m.load(&self.root, true)) {
             kumite_sdk::log(&format!("cinematic: {e:#}"));
             self.end_cinema(false);
         }
@@ -962,6 +966,7 @@ impl Play {
             return Ok(());
         }
         self.tick = self.tick.wrapping_add(1);
+        self.menu.started = self.campaign.profile.started();
         if !self.paused() && self.replay.tick() {
             return Ok(());
         }
@@ -1215,7 +1220,7 @@ mod mode_tests {
     fn game(mode: Mode) -> Result<Play> {
         let root = PathBuf::from(std::env::var_os("OK_SC2").context("set OK_SC2")?);
         let mut g = Play::new(&root, &[])?;
-        g.menu = menu::Menu::at(mode, 0);
+        g.menu = menu::Menu::at(mode, 0, true);
         g.unlock_all = true;
         g.choose(0, Key::Start);
         assert!(g.screen == Screen::Mode);
@@ -1354,6 +1359,86 @@ mod mode_tests {
         result(&mut g, 0, 40);
         assert!(!g.next_bout());
         assert!(g.campaign.profile.done(0) && !g.campaign.news.is_empty());
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_SC2"]
+    fn a_new_game_is_named_and_told() -> Result<()> {
+        let mut g = game(Mode::WeaponMaster)?;
+        g.campaign.profile = Default::default();
+        g.campaign.profile.gold = 5;
+        g.screen = Screen::Mode;
+        g.menu = menu::Menu::at(Mode::WeaponMaster, 0, false);
+        g.choose(0, Key::Button(2));
+        assert!(g.campaign.view == View::Name([0; 2]));
+        for key in [Key::Button(2), Key::Start] {
+            g.choose(0, key);
+        }
+        // nothing is held yet: yes is offered; a name that is not right can be changed
+        assert!(g.campaign.view == View::Sign(0));
+        g.choose(0, Key::Back);
+        g.choose(0, Key::Button(2));
+        g.choose(0, Key::Start);
+        g.choose(0, Key::Button(2));
+        assert!((g.campaign.profile.name.as_str(), g.campaign.profile.gold, g.hero()) == ("AA", 0, "AA"));
+        assert_eq!(g.cinema.as_ref().unwrap().item, cinema::Item::Tale(0));
+        g.choose(0, Key::Start);
+        assert!(g.cinema.is_none() && g.campaign.view == View::Tutorial(0));
+        for _ in 0..g.campaign.book.tutorial.len() {
+            g.choose(0, Key::Button(2));
+        }
+        assert!(matches!(g.campaign.view, View::Heroes(_)));
+        // with a game held, no is offered
+        g.master_new();
+        g.choose(0, Key::Button(2));
+        g.choose(0, Key::Start);
+        assert!(g.campaign.view == View::Sign(1));
+        g.choose(0, Key::Button(2));
+        assert!(g.campaign.view == View::Name([0; 2]) && g.campaign.profile.name == "AA");
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_SC2"]
+    fn prizes_double_or_are_lost_and_the_last_mission_ends_the_tale() -> Result<()> {
+        let mut g = game(Mode::WeaponMaster)?;
+        let fight = |g: &mut Play, index: usize, winner: usize| -> Result<bool> {
+            load(g)?;
+            assert_eq!(g.fight.as_ref().unwrap().mission.as_ref().unwrap().id, index);
+            result(g, winner, 40);
+            Ok(g.next_bout())
+        };
+        let start = |g: &mut Play, index: usize| {
+            g.campaign.profile = Default::default();
+            (0..index).for_each(|id| _ = g.campaign.profile.complete(id, 0, 0));
+            g.campaign.index = index;
+            g.campaign.begin();
+            g.mission_opponent();
+        };
+        assert!(g.campaign.book.wager[1].starts_with("Continue") && g.campaign.book.wager[2].starts_with("End"));
+        for (answers, last, times) in [(vec![1], 0, 1), (vec![0, 1], 0, 2), (vec![0], 1, 0)] {
+            start(&mut g, 18);
+            let prize = g.campaign.encounter().gold;
+            for answer in &answers {
+                assert!(!fight(&mut g, 18, 0)? && g.campaign.view == View::Wager(0));
+                (0..*answer).for_each(|_| _ = g.choose(0, Key::Down));
+                assert_eq!(g.choose(0, Key::Button(2)), *answer == 0);
+            }
+            if last == 1 {
+                assert!(!fight(&mut g, 18, 1)?);
+            }
+            assert!(g.campaign.view == View::Result(0));
+            assert_eq!((g.campaign.profile.gold, g.campaign.profile.done(18)), (prize * times, times > 0));
+        }
+        start(&mut g, 38);
+        while fight(&mut g, 38, 0)? {}
+        // (one more press would skip the ending)
+        for _ in 0..4 {
+            if g.cinema.is_none() {
+                g.tick += 100;
+                g.choose(0, Key::Button(2));
+            }
+        }
+        assert_eq!(g.cinema.as_ref().unwrap().item, cinema::Item::Tale(1));
         Ok(())
     }
     #[test]
