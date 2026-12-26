@@ -452,6 +452,7 @@ impl Play {
                     self.show(View::Result(i + 1));
                 } else {
                     self.leave();
+                    self.announce();
                     if std::mem::take(&mut self.campaign.finale) {
                         self.tell(1);
                     }

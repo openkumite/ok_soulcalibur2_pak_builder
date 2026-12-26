@@ -4,7 +4,7 @@ use super::{
     performance::{Cut, Shot, NUMBER},
     records::List,
     voices::{called, Call},
-    Mode, Play, Screen,
+    Mode, Play, Screen, EXTRA,
 };
 use crate::rules::{data::Level, Fight, Impact, CALL, STAGES};
 use anyhow::{Context, Result};
@@ -116,12 +116,10 @@ fn corners(b: &Board, game: &Play, fight: &Fight, whole: bool) {
     let (out, y) = (beyond.min(128.), 6. - above);
     let other = !(game.tick / 60).is_multiple_of(2);
     let right = match run.mode {
-        Mode::Versus => "VS BATTLE",
-        Mode::TimeAttack if other => menu::VARIANTS[game.variant],
-        Mode::Survival if other => "",
-        mode => mode.label(),
+        Mode::TimeAttack | Mode::Survival if other => menu::variant(run.mode, game.variant).to_uppercase(),
+        mode => menu::title(mode, game.variant),
     };
-    b.spaced(SMALL, 0, [499. + out, y], right);
+    b.spaced(SMALL, 0, [499. + out, y], &right);
     let left = match run.mode {
         Mode::TimeAttack | Mode::Arcade => format!("STAGE {}  {}", run.cleared + 1, time(run.elapsed)),
         Mode::Survival => format!("BATTLE {}  {}", run.cleared + 1, time(run.elapsed)),
@@ -233,6 +231,13 @@ fn scene(game: &Play, b: &Board, fight: &Fight, cut: Cut) {
     if game.mode == Mode::WeaponMaster && matches!(cut.shot, Shot::Arena | Shot::Entrance(_)) {
         super::atlas::entrance(b, game, cut.shot);
     }
+    if let (Shot::Entrance(side), EXTRA..) = (cut.shot, game.variant) {
+        // The weapon has a name in the Extra modes.
+        let (across, x, edge) = [(-1, 24., [300., -b.beyond()[0]]), (1, 616., [340., 640. + b.beyond()[0]])][side];
+        b.dim([edge[0], 319., edge[1], 340.], C::BLACK);
+        let name = game.campaign.book.weapons[game.picks[side]].get(game.arms[side]).map_or("", String::as_str);
+        b.text(SMALL, across, [x, 320.], 1., C::WHITE, name);
+    }
     let timed = matches!(cut.shot, Shot::Victory(0)) && game.mode == Mode::TimeAttack && fight.match_over();
     let y = if line.is_some() || timed { 300. } else { 340. };
     match cut.shot {
@@ -325,6 +330,9 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
         }
         return Ok(());
     }
+    if game.notices.is_some() {
+        return super::unlocks::paint(game, p);
+    }
     match game.screen {
         Screen::Master => return super::atlas::paint(game, p),
         Screen::Mode => return menu::mode(game, p),
@@ -379,8 +387,9 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
             p.rect_filled(p.screen, 0., C::from_black_alpha(150 - (edge * 150 / 12).min(150) as u8));
         } else {
             let training = &game.training;
+            let practice = |b: &Board| b.spaced(SMALL, 0, [499. + b.beyond()[0].clamp(0., 128.), 6.], &menu::title(Mode::Practice, game.variant));
             if let Some(show) = &training.show {
-                b.spaced(SMALL, -1, [443. + b.beyond()[0].clamp(0., 128.), 6.], "PRACTICE");
+                practice(&b);
                 pause::shown(&mut b, &fight.actors[0].style.guide, show.at, show.data);
             } else if fight.training && training.setup.info == 2 {
                 if game.pause.is_none() {
@@ -392,7 +401,7 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
                     corners(&b, game, fight, true);
                 }
                 if game.pause.is_none() && fight.training {
-                    b.spaced(SMALL, -1, [443. + b.beyond()[0].clamp(0., 128.), 6.], "PRACTICE");
+                    practice(&b);
                 }
                 if game.pause.is_none() && !fight.training {
                     super::atlas::struggle(&mut b, game, fight)?;

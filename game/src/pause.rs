@@ -316,7 +316,7 @@ fn tell_value(b: &mut Board<'_>, what: &str, value: &str) {
 
 pub(super) fn paint(b: &mut Board<'_>, game: &Play, fight: &Fight, pause: &Pause) {
     let (mode, tick, setup) = (game.mode, game.tick, &game.training.setup);
-    let (title, guide) = (menu::title(mode), &fight.actors[pause.side.min(1)].style.guide);
+    let (title, guide) = (&menu::title(mode, game.variant), &fight.actors[pause.side.min(1)].style.guide);
     let time = game.tick.wrapping_sub(game.since) as f32;
     if pause.still && super::hud::blinks(tick) {
         b.spaced(SMALL, -1, [83., 6.], if pause.side == 0 { "1P PAUSE" } else { "2P PAUSE" });

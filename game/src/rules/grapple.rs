@@ -676,7 +676,7 @@ impl Fight {
                 self.last_percent = 100;
                 self.combo_damage = pair.total;
             }
-            victim.life = (victim.life - damage).max(0);
+            victim.life = if self.sudden { 0 } else { (victim.life - damage).max(0) };
             self.impacts[1 - i] = Some(Impact {
                 contact: None,
                 pose: victim.pose(),

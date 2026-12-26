@@ -173,8 +173,8 @@ pub(super) fn paint(b: &mut Board<'_>, game: &Play, list: List, tick: usize) -> 
     let shown = |i: usize| tick > FIRST + NEXT * i;
     let sum = |count: usize| tick > SUM + NEXT * count;
     let mut record = game.new_record;
-    let heading = match list {
-        List::Survival => {
+    let heading = match list.mode() {
+        Mode::Survival => {
             plate(b, game, hero, [332., 334.])?;
             let beaten: Vec<_> = game.ranking(list).into_iter().map(|(f, _)| (f, run.beaten.iter().filter(|&&b| b == f).count())).filter(|b| b.1 > 0).collect();
             for (i, &(fighter, count)) in beaten.iter().enumerate().filter(|&(i, _)| shown(i)) {
@@ -195,9 +195,10 @@ pub(super) fn paint(b: &mut Board<'_>, game: &Play, list: List, tick: usize) -> 
                 }
                 line(b, 0, [184., 392.], 0.8, tone(0x80, 0x80, 0, 0x80), &format!("TOTAL TIME  {}", time(run.elapsed)));
             }
+            line(b, 0, [320., 73.], 0.9, C::WHITE, &super::menu::variant(list.mode(), list.variant()).to_uppercase());
             "SURVIVAL RESULT"
         }
-        List::Team => {
+        Mode::Team => {
             let team = &run.teams[0];
             for (i, member) in team.iter().enumerate().filter(|&(i, _)| shown(i)) {
                 plate(b, game, member.fighter, [25. + 66. * i as f32, 83. + 86. * i as f32])?;
@@ -216,14 +217,15 @@ pub(super) fn paint(b: &mut Board<'_>, game: &Play, list: List, tick: usize) -> 
                 against(b, 327., "TOTAL TIME", run.elapsed, best);
             }
             plate(b, game, hero, [166., 186.])?;
-            line(b, 0, [320., 73.], 0.9, C::WHITE, super::menu::VARIANTS[game.variant]);
+            line(b, 0, [320., 73.], 0.9, C::WHITE, &super::menu::variant(list.mode(), list.variant()).to_uppercase());
             "TIME ATTACK RESULT"
         }
     };
     let [beyond, _] = b.beyond();
     b.fill([-beyond, 26., 640. + beyond, 58.], C::from_black_alpha(0xc0));
     let golden = Style { face: TITLE, scale: [0.5; 2], ink: board::GOLDEN, color: C::WHITE, add: false };
-    b.write(0, [320., 30.5], golden, heading);
+    let extra = if list.extra() { "EXTRA " } else { "" };
+    b.write(0, [320., 30.5], golden, &format!("{extra}{heading}"));
     if record && tick < FIRST {
         b.write(0, [320., 112.], Style { scale: [0.7; 2], ink: if tick & 2 == 0 { board::GOLDEN } else { board::RED }, ..golden }, "NEW RECORD!!");
     }

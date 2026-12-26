@@ -3,7 +3,7 @@ use super::super::{board::decode, gpu::SdkMesh, menu};
 use super::*;
 use crate::rules::data::{Animation, Frame, Style};
 use ok_soulcalibur2_converter::model::Model;
-use std::collections::btree_map::Entry;
+use std::{collections::btree_map::Entry, f32::consts::FRAC_PI_2};
 
 struct Stand {
     actor: Actor,
@@ -94,9 +94,66 @@ struct Seat {
     /// Loaded once the cursor rested here.
     stand: Option<Stand>,
 }
+/// A fighter's weapon to choose, by itself.
+struct Arm {
+    who: (usize, usize),
+    since: usize,
+    shown: Option<(Object<Sdk>, Vec<Mat4>)>,
+}
+impl Arm {
+    fn load(root: &Path, r: &Sdk, (fighter, item): (usize, usize)) -> Result<(Object<Sdk>, Vec<Mat4>)> {
+        let object = Object::actor(r, root, ok_soulcalibur2_converter::fighter_slot(fighter) + 16 + item, true)?;
+        let bones = hung(fighter, &object.model)?;
+        let points = object.model.pose(&bones)?;
+        let (low, high) = points.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), (p, _)| (a.min(*p), b.max(*p)));
+        let middle = Mat4::from_translation(-(low + high) * 0.5);
+        Ok((object, bones.into_iter().map(|b| middle * b).collect()))
+    }
+}
+/// The bones of a weapon that hangs by itself. The models have all parts lying in one place along X, the blade ahead.
+/// (Measured by eye on stills of each fighter's: the program's own places are not known.)
+fn hung(fighter: usize, model: &Model) -> Result<Vec<Mat4>> {
+    const MITSURUGI: usize = 0;
+    const MAXI: usize = 3;
+    const IVY: usize = 6;
+    const TALIM: usize = 14;
+    const SOPHITIA: usize = 5;
+    const CASSANDRA: usize = 15;
+    const LIZARDMAN: usize = 20;
+    const NECRID: usize = 16;
+    let rest = model::world(&model.joints)?;
+    let part = |name: &str| name.strip_prefix("BUKI_").and_then(|n| n.parse::<usize>().ok()).map(|n| n - 1);
+    let count = model.joints.iter().filter(|j| part(&j.name).is_some()).count();
+    // The point is up, or down with these.
+    let up = Mat4::from_rotation_z(if matches!(fighter, MITSURUGI | IVY | TALIM) { -FRAC_PI_2 } else { FRAC_PI_2 });
+    let mut moved: Vec<Mat4> = Vec::new();
+    for (i, joint) in model.joints.iter().enumerate() {
+        let from = rest[i].w_axis.truncate();
+        let own = match part(&joint.name) {
+            None => joint.parent.map_or(up, |p| moved[p]),
+            // The two rods hang from their chain.
+            Some(n) if fighter == MAXI => Mat4::from_rotation_z(if n == 0 { 0.25 } else { -0.25 } - FRAC_PI_2) * Mat4::from_translation(-from),
+            // The blade's pieces hang in a bow.
+            Some(0) if fighter == IVY => Mat4::from_rotation_z(-0.68) * up,
+            Some(_) if fighter == IVY => moved[i - 1] * Mat4::from_translation(from) * Mat4::from_rotation_z(0.17) * Mat4::from_translation(-from),
+            Some(_) if fighter == NECRID => up,
+            // The others side by side; a shield stands upright beside its sword.
+            Some(n) => {
+                let turned = if n == 1 && matches!(fighter, SOPHITIA | CASSANDRA | LIZARDMAN) { Mat4::from_translation(Vec3::Y * 0.4) } else { up };
+                Mat4::from_translation(Vec3::X * 0.32 * if count < 2 { 0. } else { n as f32 / (count - 1) as f32 - 0.5 }) * turned
+            }
+        };
+        moved.push(own);
+    }
+    Ok(moved.into_iter().zip(rest).map(|(m, r)| m * r).collect())
+}
+/// How far a weapon leans, and the ticks it takes to turn around.
+const LEAN: f32 = 0.28;
+const TURN: f32 = 240.;
 #[derive(Default)]
 pub struct Lineup {
     seats: [Option<Seat>; 2],
+    arms: [Option<Arm>; 2],
     /// The flames by their picture and side, in this color.
     flames: BTreeMap<(usize, bool), SdkMesh>,
     color: [u8; 3],
@@ -157,6 +214,12 @@ impl Lineup {
             s.chosen = chosen.then(|| s.chosen.unwrap_or(tick));
         }
     }
+    /// The weapon a seat is choosing: the fighter and its place in their list.
+    pub fn arm(&mut self, seat: usize, who: Option<(usize, usize)>, tick: usize) {
+        if self.arms[seat].as_ref().map(|a| a.who) != who {
+            self.arms[seat] = who.map(|who| Arm { who, since: tick, shown: None });
+        }
+    }
     /// The select screens, in a mode's color.
     pub fn scene(&mut self, root: &Path, r: &Sdk, tick: usize, color: [u8; 3]) -> Result<Camera> {
         let mut scene = camera(r);
@@ -209,6 +272,20 @@ impl Lineup {
             let clip = &stand.stances[clip];
             let frame = clip.sample(time % clip.ticks.max(1));
             stand.place(r, &mut scene, place, 0., frame, time)?;
+        }
+        for (seat, arm) in self.arms.iter_mut().enumerate() {
+            let Some(arm) = arm else { continue };
+            if arm.shown.is_none() {
+                arm.shown = Some(Arm::load(root, r, arm.who)?);
+            }
+            let Some((object, bones)) = &mut arm.shown else { continue };
+            let turn = tick.saturating_sub(arm.since) as f32 * std::f32::consts::TAU / TURN;
+            let place = Mat4::from_translation(at([96., 544.][seat], 160., BOARD)) * Mat4::from_rotation_y(turn) * Mat4::from_rotation_z(-LEAN);
+            let bones: Vec<Mat4> = bones.iter().map(|b| place * *b).collect();
+            object.place(r, &bones, 1.)?;
+            let mut meshes = Vec::new();
+            object.meshes(&mut meshes);
+            scene.meshes.extend(meshes.iter().map(|m| m.id()));
         }
         Ok(scene)
     }

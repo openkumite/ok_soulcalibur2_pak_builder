@@ -1,8 +1,7 @@
-//! Positions for the fifteen starting fighters and "?" follow US character
-//! select. OpenKumite fills the other eight spaces when Unlock All is on.
+//! The places of Character Select.
 use kumite_sdk::Key;
 
-pub(super) const GRID: [usize; 24] = [0, 23, 16, 2, 14, 15, 17, 13, 7, 8, 3, 1, 12, 10, 6, 5, 9, 11, 4, 18, 20, RANDOM, 21, 22];
+pub(super) const GRID: [usize; 24] = [0, 23, 16, 2, 14, 15, 17, 13, 7, 8, 3, 9, 18, 10, 6, 12, 5, 11, 4, 1, 20, RANDOM, 21, 22];
 /// The "?" of the grid: any fighter.
 pub(super) const RANDOM: usize = 24;
 pub fn available(fighter: usize, all: bool) -> bool {
