@@ -19,6 +19,7 @@ use commands::{Input, GUARD};
 use data::Level;
 pub mod arena;
 pub mod data;
+mod deflect;
 pub mod feet;
 pub mod guest;
 pub mod route;
@@ -842,8 +843,13 @@ impl Fight {
             p.sample_swing();
         }
         let mut contacts = [None, None];
+        let mut passed = [false; 2];
+        let clash = self.clash(&last);
+        if let Some(point) = clash {
+            self.throw_off(point, direction);
+        }
         for (i, p) in self.actors.iter().enumerate() {
-            if let Some(id) = p.active() {
+            if let Some(id) = p.active().filter(|_| clash.is_none()) {
                 let hit = &p.style.strikes[id];
                 let defender = &self.actors[1 - i];
                 if !hit.blow.accepts(defender) {
@@ -859,6 +865,14 @@ impl Fight {
                 let first_air_sample = p.frame == hit.start && defender.airborne();
                 let prev = if active_next[i] && p.frame > 0 && !first_air_sample { [last[i].as_ref(), last[1 - i].as_ref()] } else { [None, None] };
                 let Some(point) = collision::contact(p, defender, hit.mask, prev) else { continue };
+                let heading = Vec3::new(p.yaw.sin(), 0., p.yaw.cos());
+                let turned = defender.turns(hit.swing, heading);
+                if turned == Some(deflect::Turned::Past) {
+                    passed[i] = true;
+                    continue;
+                }
+                let deflected = deflected || turned.is_some();
+                let guard = guard || turned.is_some();
                 let forced = drilled && self.counter && defender.action != Action::Hurt && !defender.downed();
                 let countered = forced || defender.counterable() || defender.aura().is_some() || p.arms.counters(&defender.arms);
                 let (factor, counter) = match p.charge.blow() {
@@ -883,6 +897,9 @@ impl Fight {
             }
         }
         let mut capture = None;
+        for (p, passed) in self.actors.iter_mut().zip(passed) {
+            p.landed |= passed;
+        }
         let trade = contacts.iter().all(Option::is_some);
         for (i, contact) in contacts.into_iter().enumerate() {
             let Some((blow, counter, mut hit)) = contact else { continue };
@@ -907,7 +924,10 @@ impl Fight {
                 let attacker = &mut self.actors[i];
                 attacker.set(Action::Hurt);
                 attacker.position += hit.toward_attacker * if repel { 0.41 } else { 0.16 };
-                self.actors[1 - i].set(if repel { Action::Repelled } else { Action::Parried });
+                // an attack that deflects by itself goes on
+                if matches!(self.actors[1 - i].action, Action::Repel | Action::Parry) {
+                    self.actors[1 - i].set(if repel { Action::Repelled } else { Action::Parried });
+                }
                 self.freeze = 6;
                 self.impacts[1 - i] = Some(hit);
                 continue;
@@ -1046,7 +1066,8 @@ mod tests {
         for (actor, x) in fight.actors.iter_mut().zip([-0.55, 0.55]) {
             actor.position = Vec3::X * x;
             actor.life = 1;
-            actor.action = Action::Strike(0);
+            // (two like swings would clash, kicks do not)
+            actor.action = Action::Strike(2);
         }
         for _ in 0..40 {
             fight.step(Default::default());

@@ -1313,11 +1313,14 @@ mod tests {
         // Both lunges move forward. Start farther apart so the swords
         // meet on their active ticks instead of passing one another.
         f.practice_distance(2.7)?;
+        let mut met = false;
         for t in 0..70 {
             f.step([Pad { buttons: if t == 0 { 6 } else { 0 }, ..Default::default() }; 2]);
             assert!(f.pair.is_none());
+            met |= f.impacts.iter().all(|h| h.as_ref().is_some_and(|h| h.deflected));
         }
-        assert!(f.actors.iter().all(|p| p.life < LIFE));
+        // two like blows only meet each other
+        assert!(met && f.actors.iter().all(|p| p.life == LIFE));
         Ok(())
     }
 }
