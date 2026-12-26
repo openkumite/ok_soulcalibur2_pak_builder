@@ -204,7 +204,7 @@ impl Library {
 }
 
 #[derive(Clone, Default)]
-struct Brain {
+pub(super) struct Brain {
     playing: Option<(usize, usize)>,
     recent: [Option<usize>; 2],
     threat: Option<(usize, usize, u32)>,
@@ -237,6 +237,9 @@ fn has_footing(actor: &Actor, target: &Actor, arena: &super::arena::Arena, strik
 }
 
 impl Brain {
+    pub(super) fn new(owner: usize, seat: usize, round: u8) -> Self {
+        Self { seed: 0x534332 ^ (owner as u32 * 397) ^ ((seat as u32) << 16) ^ u32::from(round), ..Default::default() }
+    }
     fn next(&mut self) -> u32 {
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
         self.seed
@@ -387,8 +390,8 @@ impl Brain {
 
 #[derive(Clone)]
 pub(super) struct Opponents {
-    profile: usize,
-    brains: [Brain; 2],
+    pub profile: usize,
+    pub brains: [Brain; 2],
 }
 impl Default for Opponents {
     fn default() -> Self {
@@ -403,7 +406,7 @@ impl Fight {
     }
     pub(super) fn reset_cpu(&mut self) {
         for (i, b) in self.opponents.brains.iter_mut().enumerate() {
-            *b = Brain { seed: 0x534332 ^ (self.actors[i].style.owner as u32 * 397) ^ ((i as u32) << 16) ^ u32::from(self.round), ..Default::default() };
+            *b = Brain::new(self.actors[i].style.owner, i, self.round);
         }
     }
     pub fn cpu(&mut self, i: usize) -> Pad {

@@ -1,7 +1,7 @@
 //! Disc PHDp voices. Animation programs name a VTB group, which has
 //! alternate takes of up to sixteen timed events each.
 use super::{Cut, Fight};
-use crate::rules::{data::record, Action, CALL};
+use crate::rules::{data::record, melee::Melee, Action, Actor, Impact, CALL};
 use ok_soulcalibur2_converter::{archive::sections, audio, fighter_slot};
 use std::{path::Path, sync::Arc};
 
@@ -31,7 +31,7 @@ fn sample(bank: &[u8], set: usize, index: usize) -> Option<Clip> {
 
 /// Everybody who speaks stops.
 pub(super) fn quiet() {
-    for voice in [0, 1, 4, 5] {
+    for voice in 0..6 {
         kumite_sdk::voice(voice, &[]);
     }
 }
@@ -48,6 +48,13 @@ pub(super) fn called(f: &Fight) -> Call {
         Call::Last
     } else {
         Call::Battle(Some(f.round))
+    }
+}
+pub(super) fn called_four(m: &Melee) -> Call {
+    if m.wins.iter().filter(|&&n| n + 1 == Melee::WINS).count() > 1 {
+        Call::Last
+    } else {
+        Call::Battle(Some(m.round))
     }
 }
 
@@ -75,17 +82,8 @@ impl Announcer {
         if f.training {
             return None;
         }
-        let opening = self.round != f.round;
-        if opening {
-            self.round = f.round;
-            (self.begun, self.result) = (false, false);
-        }
-        if let Some(winner) = f.result {
-            if self.result || f.finished < pending {
-                return None;
-            }
-            self.result = true;
-            let id = if winner == 2 {
+        let verdict = f.result.map(|winner| {
+            if winner == 2 {
                 if f.actors.iter().all(|a| a.life == 0) {
                     17
                 } else if f.ring_out == [true; 2] {
@@ -101,19 +99,36 @@ impl Announcer {
                 21
             } else {
                 15
-            };
+            }
+        });
+        self.say((f.round, f.opening, f.finished), verdict, &called(f), pending)
+    }
+    pub fn call_four(&mut self, m: &Melee, pending: usize) -> Option<Clip> {
+        self.say((m.round, m.opening, m.finished), m.verdict().map(|v| v.0), &called_four(m), pending)
+    }
+    fn say(&mut self, (round, left, finished): (u8, usize, usize), verdict: Option<usize>, call: &Call, pending: usize) -> Option<Clip> {
+        let opening = self.round != round;
+        if opening {
+            self.round = round;
+            (self.begun, self.result) = (false, false);
+        }
+        if let Some(id) = verdict {
+            if self.result || finished < pending {
+                return None;
+            }
+            self.result = true;
             return self.samples.get(&id).cloned();
         }
         if !opening {
-            if self.begun || f.opening > CALL - 60 {
+            if self.begun || left > CALL - 60 {
                 return None;
             }
             self.begun = true;
             return self.samples.get(&14).cloned();
         }
-        let ids = match called(f) {
+        let ids = match call {
             Call::Battle(None) => vec![0],
-            Call::Battle(Some(n)) => vec![0, 1 + usize::from(n).min(10)],
+            Call::Battle(Some(n)) => vec![0, 1 + usize::from(*n).min(10)],
             Call::Last => vec![12],
         };
         let mut line = Vec::new();
@@ -134,7 +149,7 @@ impl Announcer {
     }
 }
 
-pub(super) fn effect_index(hit: &crate::rules::Impact, time: usize) -> usize {
+pub(super) fn effect_index(hit: &Impact, time: usize) -> usize {
     if hit.deflected {
         7
     } else if hit.guarded {
@@ -294,7 +309,7 @@ impl Bank {
         };
         Some((seat, clip.voice?, cut.take / n.max(1)))
     }
-    pub fn speech(banks: &[Self; 2], cut: Cut, fight: &Fight) -> f32 {
+    pub fn speech(banks: &[Self], cut: Cut, fight: &Fight) -> f32 {
         let Some((seat, group, take)) = Self::selection(cut, fight) else { return 0. };
         if cut.holding(fight) {
             return 0.;
@@ -327,7 +342,7 @@ impl Bank {
         });
         envelope.get(cut.tick).copied().unwrap_or(0.)
     }
-    pub fn subtitle<'a>(banks: &'a [Self; 2], cut: Cut, fight: &Fight) -> Option<&'a str> {
+    pub fn subtitle<'a>(banks: &'a [Self], cut: Cut, fight: &Fight) -> Option<&'a str> {
         let (seat, group, take) = Self::selection(cut, fight)?;
         let selected = banks[seat].take(group, take)?;
         let first = selected.events.iter().map(|e| e.0).min()?;
@@ -337,7 +352,7 @@ impl Bank {
         }
         selected.text.as_deref()
     }
-    pub fn cut(banks: &[Self; 2], cut: Cut, fight: &Fight) {
+    pub fn cut(banks: &[Self], cut: Cut, fight: &Fight) {
         if cut.holding(fight) {
             return;
         }
@@ -367,12 +382,11 @@ impl Bank {
         };
         sample(&self.banks[2], 0, id)
     }
-    pub fn battle(&self, seat: usize, fight: &Fight, before: (Action, usize)) {
-        let actor = &fight.actors[seat];
+    pub fn battle(&self, seat: usize, actor: &Actor, impact: Option<&Impact>, time: usize, before: (Action, usize)) {
         let start = actor.action != before.0 || actor.frame < before.1;
-        let hit = fight.impacts[seat].as_ref().filter(|h| h.age == 0 && !h.guarded && !h.deflected);
+        let hit = impact.filter(|h| h.age == 0 && !h.guarded && !h.deflected);
         // Reaction choices are reconstructed, unlike the scripted performance cues.
-        let variation = fight.time + seat;
+        let variation = time + seat;
         let id = if let Some(h) = hit {
             if actor.life == 0 {
                 22

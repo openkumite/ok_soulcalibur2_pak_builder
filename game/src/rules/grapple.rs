@@ -517,7 +517,7 @@ impl Fight {
         let mut attempts = [None; 2];
         for (i, p) in self.actors.iter().enumerate() {
             let Action::Reach(kind) = p.action else { continue };
-            if !p.style.throws[kind].active.contains(&p.frame) {
+            if !self.reaches[i] || !p.style.throws[kind].active.contains(&p.frame) {
                 continue;
             }
             let target = &self.actors[1 - i];

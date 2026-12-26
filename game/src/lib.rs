@@ -15,6 +15,7 @@ mod light;
 mod master;
 mod menu;
 mod naming;
+mod party;
 mod pause;
 mod performance;
 mod practice;
@@ -171,6 +172,8 @@ struct Play {
     cinema: Option<Box<cinema::Player>>,
     track: soundtrack::Background,
     demo: Option<Demo>,
+    /// Of four, or online: it has its own screens.
+    party: Option<Box<party::Party>>,
 }
 // The first eight slots are full-detail costumes. The next eight contain
 // their low-detail counterparts, which do not belong in the picker.
@@ -310,6 +313,7 @@ impl Play {
             cinema: None,
             track: Default::default(),
             demo: None,
+            party: None,
         };
         let known = match mode {
             Mode::TimeAttack => variant < 2 * EXTRA,
@@ -372,6 +376,7 @@ impl Play {
             game.screen = Screen::Fight;
             game.skip_intro = true;
         }
+        game.party_args(args)?;
         Ok(game)
     }
     /// Who fights next. A series begins with it, but for a next bout.
@@ -441,7 +446,7 @@ impl Play {
     fn start(&mut self, r: &Sdk) -> Result<()> {
         let fight = self.start_bout()?;
         let arena = view::Preview::load(&self.root, r, STAGES[self.stage], self.polished)?;
-        let scene = view::Scene::load(&self.root, r, arena, &fight, self.outfits)?;
+        let scene = view::Scene::load(&self.root, r, arena, &fight.actors, &self.outfits)?;
         // Play the full entrance for fresh lineups, keeping rapid
         // replacement bouts and Survival streaks moving.
         self.cut = if self.skip_intro || self.series.current != [0, 0] || (self.mode == Mode::Survival && self.series.cleared > 0) { None } else { Cut::opening(self.mode, self.tick) };
@@ -901,6 +906,9 @@ impl Play {
         self.select.scene(&self.root, r, self.tick, menu::flames(self.mode)).map(Some)
     }
     fn draw(&mut self, size: [f32; 2]) -> Result<()> {
+        if self.party.is_some() {
+            return self.draw_party(size);
+        }
         let r = Sdk { aspect: size[0] / size[1] };
         let camera = if let (None, Some(fight), Some(scene)) = (&self.cinema, &self.fight, &mut self.scene) {
             let (state, progress) = self.replay.current().map_or((fight, None), |(f, t)| (f, Some(t)));
@@ -1048,6 +1056,9 @@ impl Play {
     }
 
     fn update(&mut self, input: &Input) -> Result<()> {
+        if self.party.is_some() {
+            return self.party_tick(input);
+        }
         if input.blurred && self.screen == Screen::Fight && self.cinema.is_none() && !self.live() {
             if self.pause.is_none() {
                 self.open_pause(0);
@@ -1114,13 +1125,16 @@ impl Play {
         } else {
             self.advance(pads.map(pad))?;
         }
+        self.sound();
+        Ok(())
+    }
+    fn sound(&mut self) {
         if let Some(name) = self.name.take() {
             kumite_sdk::voice(4, &name);
         }
         if let Some(sound) = self.cue.take().and_then(|i| self.sounds.get(i)?.as_ref()) {
             kumite_sdk::sound(sound);
         }
-        Ok(())
     }
 
     /// The match or its cinematic, one tick on.
@@ -1211,7 +1225,7 @@ impl Play {
             kumite_sdk::voice(5, &pcm);
         }
         for (i, prev) in before.into_iter().enumerate() {
-            self.voices[i].battle(i, fight, prev);
+            self.voices[i].battle(i, &fight.actors[i], fight.impacts[i].as_ref(), fight.time, prev);
         }
         // One sound per contact tick. A trade must not replay on every
         // frame of the round-end hold.

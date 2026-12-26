@@ -1,6 +1,43 @@
 //! Round-end motion runs after the result has been latched. Never accept
 //! new commands, spend round time or resolve new hits here.
-use super::{Action, Fight, Vec3};
+use super::{arena::Arena, Action, Actor, Fight, Vec3};
+
+impl Actor {
+    /// A tick of a fighter who fights no more. `fallen`: out of the ring, for this long.
+    pub(super) fn settle(&mut self, toward: Vec3, fallen: Option<usize>, arena: &Arena) {
+        if let Some(t) = fallen {
+            // Keep the camera and the ground anchor on the ledge. The
+            // renderer drops the body relative to that anchor.
+            let t = t as f32;
+            self.fall_distance = (0.003 * t * t).min(10.);
+            self.position -= toward * 0.018;
+            self.frame = (self.frame + 1).min(self.clip().ticks - 1);
+            return;
+        }
+        if self.life == 0 {
+            if self.action == Action::Down {
+                return;
+            }
+            self.knockout();
+        }
+        let before = self.position;
+        self.frame += 1;
+        if !self.step_response(Default::default()) {
+            if self.life == 0 {
+                self.knockout();
+            } else if self.action == Action::Idle {
+                self.frame %= self.style.idle.ticks;
+            } else if self.action.travel().is_some() || self.frame >= self.clip().ticks || self.action == Action::Recover && self.frame > 14 {
+                self.set(Action::Idle);
+            }
+        }
+        if let Some(y) = arena.constrain(before, &mut self.position) {
+            self.elevation = y;
+        } else {
+            self.position = before;
+        }
+    }
+}
 
 impl Fight {
     pub(super) fn finish_motion(&mut self) {
@@ -25,37 +62,7 @@ impl Fight {
         let axis = (self.actors[1].position - self.actors[0].position).try_normalize().unwrap_or(Vec3::X);
         for (i, p) in self.actors.iter_mut().enumerate() {
             let toward = if i == 0 { axis } else { -axis };
-            if self.ring_out[i] {
-                // Keep the camera and the ground anchor on the ledge. The
-                // renderer drops the body relative to that anchor.
-                let t = self.finished as f32;
-                p.fall_distance = (0.003 * t * t).min(10.);
-                p.position -= toward * 0.018;
-                p.frame = (p.frame + 1).min(p.clip().ticks - 1);
-                continue;
-            }
-            if p.life == 0 {
-                if p.action == Action::Down {
-                    continue;
-                }
-                p.knockout();
-            }
-            let before = p.position;
-            p.frame += 1;
-            if !p.step_response(Default::default()) {
-                if p.life == 0 {
-                    p.knockout();
-                } else if p.action == Action::Idle {
-                    p.frame %= p.style.idle.ticks;
-                } else if p.action.travel().is_some() || p.frame >= p.clip().ticks || p.action == Action::Recover && p.frame > 14 {
-                    p.set(Action::Idle);
-                }
-            }
-            if let Some(y) = self.arena.constrain(before, &mut p.position) {
-                p.elevation = y;
-            } else {
-                p.position = before;
-            }
+            p.settle(toward, self.ring_out[i].then_some(self.finished), &self.arena);
         }
     }
 }
