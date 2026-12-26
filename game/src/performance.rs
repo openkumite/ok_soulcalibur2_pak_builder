@@ -12,6 +12,12 @@ pub(super) enum Shot {
     /// The beaten fighter, while a player may go on.
     Continue(usize),
     Over(usize),
+    /// The best runs, as many as there are, before the mode is left.
+    /// A new record is given its name.
+    Naming,
+    /// GAME OVER after Arcade's ending.
+    End,
+    Ranking(usize),
 }
 /// The ticks of each number of a countdown.
 pub(super) const NUMBER: usize = 90;
@@ -30,7 +36,7 @@ impl Cut {
     }
     pub fn clip(self, fight: &Fight) -> Option<(usize, &Animation)> {
         let (seat, clips) = match self.shot {
-            Shot::Arena | Shot::Continue(_) | Shot::Over(_) => return None,
+            Shot::Arena | Shot::Continue(_) | Shot::Over(_) | Shot::Naming | Shot::End | Shot::Ranking(_) => return None,
             Shot::Entrance(i) => (i, &fight.actors[i].style.entrances),
             Shot::Victory(i) => (i, &fight.actors[i].style.victories),
         };
@@ -41,6 +47,9 @@ impl Cut {
             Shot::Arena => 300,
             Shot::Continue(_) => 10 * NUMBER,
             Shot::Over(_) => 180,
+            Shot::Naming => 1,
+            Shot::End => 480,
+            Shot::Ranking(count) => super::records::ranked(count),
             _ => self.clip(fight).map_or(1, |(_, clip)| clip.ticks),
         }
     }

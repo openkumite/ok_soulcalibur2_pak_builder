@@ -2,6 +2,7 @@ use super::{
     board::{self, tone, Board, Letters, Shout, Shown, Style, MIDDLE, SMALL, TITLE},
     data, menu, pause,
     performance::{Cut, Shot, NUMBER},
+    records::List,
     voices::{called, Call},
     Mode, Play, Screen,
 };
@@ -268,6 +269,7 @@ fn scene(game: &Play, b: &Board, fight: &Fight, cut: Cut) {
                 b.spaced(SMALL, 0, [320., 390.], "PRESS START");
             }
         }
+        Shot::Naming | Shot::End | Shot::Ranking(_) => {}
         Shot::Over(_) => {
             b.shout("GAME OVER", Shout { y: 340., ink: board::ORANGE, grow: 1e-4, stretch: 0., drift: 0. }, age, 0.);
         }
@@ -311,15 +313,22 @@ fn hits(b: &mut Board, fight: &Fight, marks: [Option<glam::Vec2>; 2]) {
     }
 }
 
+/// The record of the picture behind the last GAME OVER.
+const SOUL_EDGE: usize = 20;
 pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
+    let naming = game.naming();
     if let Some(player) = &mut game.cinema {
-        return player.paint(p, &mut game.art, &game.root);
+        player.paint(p, &mut game.art, &game.root)?;
+        if let Some(entry) = game.entry.as_ref().filter(|_| naming) {
+            entry.paint(&Board::new(p, &mut game.art, &game.root));
+        }
+        return Ok(());
     }
     match game.screen {
         Screen::Master => return super::atlas::paint(game, p),
         Screen::Mode => return menu::mode(game, p),
         Screen::Settings => return menu::settings(game, p),
-        Screen::Records => return menu::records(game, p),
+        Screen::Records => return super::records::paint(game, p),
         Screen::Arena => return menu::arenas(game, p),
         Screen::Meeting if game.tick >= game.entered => return menu::versus(game, p),
         Screen::Roster | Screen::Meeting => return menu::select(game, p),
@@ -345,8 +354,24 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
                 b.spaced(SMALL, 0, [320., 421.], "PRESS START TO SKIP");
             }
         } else if let Some(cut) = game.cut {
-            scene(game, &b, fight, cut);
-            let edge = if matches!(cut.shot, Shot::Arena | Shot::Entrance(_)) { cut.tick.min(cut.duration(fight).saturating_sub(cut.tick + 1)) } else { cut.tick };
+            if let (Shot::Ranking(_), Some(list)) = (cut.shot, List::of(game.mode, game.variant)) {
+                super::records::ranking(game, &mut b, list, cut.tick)?;
+            } else if let (Shot::Naming, Some(entry)) = (cut.shot, &game.entry) {
+                entry.paint(&b);
+            } else if cut.shot == Shot::End {
+                p.rect_filled(p.screen, 0., C::BLACK);
+                b.image(SOUL_EDGE, 0, [0., 0., 641., 449.], [0., 0., 640., 448.], C::WHITE)?;
+                b.write(0, [320., 317.], Style { face: TITLE, scale: [1.; 2], ink: board::ORANGE, color: C::WHITE, add: false }, "GAME OVER");
+            } else {
+                scene(game, &b, fight, cut);
+            }
+            let edge = if matches!(cut.shot, Shot::Arena | Shot::Entrance(_)) {
+                cut.tick.min(cut.duration(fight).saturating_sub(cut.tick + 1))
+            } else if cut.shot == Shot::Naming {
+                12
+            } else {
+                cut.tick
+            };
             p.rect_filled(p.screen, 0., C::from_black_alpha(150 - (edge * 150 / 12).min(150) as u8));
         } else {
             let training = &game.training;

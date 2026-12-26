@@ -6,6 +6,7 @@ mod cinema;
 mod cloth;
 mod correctives;
 mod effects;
+mod entry;
 mod expression;
 pub mod gpu;
 mod hair;
@@ -17,6 +18,7 @@ mod naming;
 mod pause;
 mod performance;
 mod practice;
+mod records;
 mod replay;
 pub mod roster;
 pub mod rules;
@@ -41,6 +43,7 @@ use kumite_sdk::{
 use ok_pak_common::input::Pad;
 use ok_soulcalibur2_converter::{fighter_slot, FIGHTER_IDS};
 use performance::{Cut, Shot, NUMBER};
+use records::{List, Run};
 use std::path::{Path, PathBuf};
 
 const ROOT: &str = "assets";
@@ -65,43 +68,6 @@ fn pad(bits: u16) -> Pad {
 fn bits(p: Pad) -> u16 {
     let flags = [p.up, p.down, p.left, p.right, p.start];
     flags.iter().enumerate().fold(u16::from(p.buttons & 15), |bits, (i, on)| bits | u16::from(*on) << (4 + i))
-}
-
-/// The best runs, as the engine kept them before: names are for the games that ask for them.
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-struct Records {
-    /// Each fighter's fewest ticks.
-    time_attack: Vec<(u32, String)>,
-    alternative: Vec<(u32, String)>,
-    extreme: Vec<(u32, String)>,
-    /// The fighter and the wins, best first.
-    survival: Vec<(usize, u32, String)>,
-}
-impl Records {
-    fn load(fighters: usize) -> Self {
-        let mut r: Self = saved("records");
-        for best in [&mut r.time_attack, &mut r.alternative, &mut r.extreme] {
-            best.resize(fighters, (u32::MAX, String::new()));
-        }
-        r.survival.resize(10, (0, 0, String::new()));
-        r
-    }
-    /// Time Attack's Standard, Alternative and Extreme.
-    fn times(&self, variant: usize) -> &[(u32, String)] {
-        [&self.time_attack, &self.alternative, &self.extreme][variant]
-    }
-    fn time_attack(&mut self, variant: usize, fighter: usize, ticks: u32) -> bool {
-        let Some(best) = [&mut self.time_attack, &mut self.alternative, &mut self.extreme][variant].get_mut(fighter).filter(|r| ticks < r.0) else { return false };
-        *best = (ticks, "   ".into());
-        true
-    }
-    fn survival(&mut self, fighter: usize, wins: u32) -> bool {
-        let Some(i) = self.survival.iter().position(|e| e.1 < wins) else { return false };
-        self.survival.insert(i, (fighter, wins, "   ".into()));
-        self.survival.truncate(10);
-        true
-    }
 }
 
 /// A match as both players must see it.
@@ -142,6 +108,8 @@ struct Play {
     settings: menu::Settings,
     /// The row chosen on a page of the menu.
     row: usize,
+    /// The first line seen of a list of records.
+    top: usize,
     /// The tick the select screen opened at.
     entered: usize,
     /// The cursor is on "?".
@@ -181,7 +149,9 @@ struct Play {
     /// Its question whether to leave: the answer chosen.
     asks: Option<usize>,
     new_record: bool,
-    records: Records,
+    /// The name of a new record, once its run has ended.
+    entry: Option<entry::Entry>,
+    records: records::Records,
     announcer: voices::Announcer,
     sounds: [Option<Clip>; 8],
     voices: [voices::Bank; 2],
@@ -274,7 +244,7 @@ impl Play {
         let mut game = Self {
             root: root.to_owned(),
             polished: opt("--look") != Some("original"),
-            records: Records::load(names.len()),
+            records: records::Records::load(),
             names,
             screen,
             mode,
@@ -282,6 +252,7 @@ impl Play {
             menu: menu::Menu::at(mode, 0, campaign.profile.started()),
             settings: menu::Settings::load(),
             row: 0,
+            top: 0,
             entered: 0,
             random: [false; 2],
             fixed_stage: opt("--arena").is_some(),
@@ -313,6 +284,7 @@ impl Play {
             asks: None,
             series: Series::default(),
             new_record: false,
+            entry: None,
             announcer: voices::Announcer::load(root),
             sounds: voices::effects(root),
             voices: Default::default(),
@@ -463,6 +435,7 @@ impl Play {
         self.ready = [false; 2];
         self.series = Series::default();
         self.new_record = false;
+        self.entry = None;
         if self.mode == Mode::WeaponMaster {
             self.master_home();
         } else {
@@ -522,34 +495,78 @@ impl Play {
         }
         self.ready[seat] = self.series.teams[seat].len() == self.team_size;
     }
+    /// What a decided match adds to the records.
     fn update_record(&mut self) {
-        let Some(fight) = &self.fight else {
-            return;
-        };
-        if !self.mode.timed() || !fight.match_over() || fight.finished != 0 {
-            return;
-        }
-        let wins = self.series.cleared.saturating_add(1);
-        if fight.result != Some(0) || (self.mode == Mode::TimeAttack && wins != self.series.stages) {
+        let Some(fight) = &self.fight else { return };
+        let Some(result) = fight.result.filter(|_| fight.match_over() && fight.finished == 0) else { return };
+        if self.live() || matches!(self.mode, Mode::Watch | Mode::Practice) {
             return;
         }
-        let records = &mut self.records;
-        let improved = if self.mode == Mode::TimeAttack {
-            records.time_attack(self.variant, self.picks[0], self.series.elapsed)
-        } else {
-            if records.survival.first().is_some_and(|v| v.1 >= wins) {
-                return;
+        let two = self.mode.versus();
+        for seat in 0..=usize::from(two) {
+            self.records.used(self.picks[seat]);
+            if self.mode == Mode::Versus {
+                self.records.met(self.picks[seat], if result == 2 { 2 } else { usize::from(result != seat) });
             }
-            // Keep one entry for this run when it beats its previous high.
-            if self.new_record && !records.survival.is_empty() {
-                records.survival.remove(0);
-                records.survival.push((0, 0, String::new()));
+        }
+        if let Some(list) = List::of(self.mode, self.variant).filter(|_| result == 0) {
+            let wins = self.series.cleared + 1;
+            let done = wins == self.series.stages && self.series.remaining(1) == 1;
+            if done || list == List::Survival {
+                let count = if list == List::Survival { wins } else { self.series.teams[0].len() as u32 };
+                let hero = self.series.teams[0].first().map_or(self.picks[0], |p| p.fighter);
+                self.new_record |= self.records.enter(list, hero, Run { ticks: self.series.elapsed, count, name: String::new() });
             }
-            records.survival(self.picks[0], wins)
+        }
+        keep("records", &self.records);
+    }
+    /// What follows a run: Arcade's ending when it was won, the name of a new record (over the ending's pictures if
+    /// there are any) and the ranking.
+    fn close_run(&mut self, list: List, won: bool) {
+        let hero = self.series.teams[0].first().map_or(self.picks[0], |p| p.fighter);
+        if self.new_record {
+            let rank = self.ranking(list).iter().position(|r| r.0 == hero).unwrap_or(0);
+            self.entry = Some(entry::Entry::new(list, hero, rank));
+        }
+        if won && self.mode == Mode::Arcade {
+            self.cinema = cinema::Player::finale(&self.root, hero).ok();
+        }
+        self.cut = Some(Cut { shot: Shot::Naming, tick: 0, take: 0 });
+    }
+    /// What comes after such a scene.
+    fn after(&mut self, shot: Shot) {
+        let shot = match shot {
+            Shot::Naming if self.entry.is_some() => Shot::Naming,
+            Shot::Naming if self.mode == Mode::Arcade && self.series.finished == Some(0) => Shot::End,
+            Shot::Naming | Shot::End => Shot::Ranking(List::of(self.mode, self.variant).map_or(0, |list| self.ranking(list).len())),
+            _ => return self.end_run(),
         };
-        if improved {
-            keep("records", records);
-            self.new_record = true;
+        self.cut = Some(Cut { shot, tick: 0, take: 0 });
+    }
+    /// After the ranking: the title screen, when the run was lost or was Arcade's.
+    fn end_run(&mut self) {
+        let title = self.mode == Mode::Arcade || (self.series.finished != Some(0) && self.mode != Mode::Survival);
+        self.leave();
+        if title {
+            self.screen = Screen::Title;
+        }
+    }
+    /// Whether the name of a new record is being entered.
+    fn naming(&self) -> bool {
+        self.entry.is_some() && self.cinema.as_ref().map_or(matches!(self.cut, Some(Cut { shot: Shot::Naming, .. })), |c| matches!(c.item, cinema::Item::Story(_)))
+    }
+    fn write_name(&mut self, pad: u16) {
+        if !self.naming() {
+            return;
+        }
+        let Some(entry) = &mut self.entry else { return };
+        let (list, fighter) = (entry.list, entry.fighter);
+        if let Some(name) = entry.step(pad, &self.names[fighter]) {
+            self.records.sign(list, fighter, name);
+            keep("records", &self.records);
+        }
+        if entry.over() {
+            self.entry = None;
         }
     }
     fn next_bout(&mut self) -> bool {
@@ -566,11 +583,9 @@ impl Play {
         // (half of an endless round's time is left)
         let left = if fight.limit == usize::MAX { 0.5 } else { 1. - fight.time as f32 / fight.limit as f32 };
         if !self.series.advance(winner, (fight.actors[winner].life * rules::LIFE + fight.life - 1) / fight.life, left.max(0.)) {
-            let finale = self.mode == Mode::Arcade && self.series.cleared == 8 && winner == 0;
-            let hero = self.picks[0];
-            self.leave();
-            if finale {
-                self.cinema = cinema::Player::finale(&self.root, hero).ok();
+            match List::of(self.mode, self.variant) {
+                Some(list) => self.close_run(list, winner == 0),
+                None => self.leave(),
             }
             return false;
         }
@@ -745,13 +760,17 @@ impl Play {
                 } else if confirm && self.replay.skip() {
                     return false;
                 } else if let (Some(cut), Some(fight)) = (self.cut, &self.fight) {
-                    if matches!(cut.shot, Shot::Continue(_)) {
+                    if matches!(cut.shot, Shot::Ranking(_) | Shot::End) {
+                        if confirm && cut.tick > 20 {
+                            self.after(cut.shot);
+                        }
+                    } else if matches!(cut.shot, Shot::Continue(_)) {
                         // The same match again.
                         self.series.life = [rules::LIFE; 2];
                         return confirm && cut.tick > 20;
                     } else if cut.holding(fight) {
                         if confirm {
-                            return self.next_bout();
+                            return !self.offer() && self.next_bout();
                         }
                     } else if key == Key::Start {
                         self.cut = match cut.shot {
@@ -763,7 +782,7 @@ impl Play {
                     && fight.match_over()
                 {
                     if confirm && fight.finished > 20 {
-                        return self.next_bout();
+                        return !self.offer() && self.next_bout();
                     }
                 } else if let Some(lesson) = self.fight.as_mut().and_then(|f| f.mission.as_mut()?.lesson.as_mut()).filter(|l| key == Key::Start && l.talks()) {
                     lesson.skip();
@@ -795,7 +814,7 @@ impl Play {
     }
     fn draw(&mut self, size: [f32; 2]) -> Result<()> {
         let r = Sdk { aspect: size[0] / size[1] };
-        let camera = if let (Some(fight), Some(scene)) = (&self.fight, &mut self.scene) {
+        let camera = if let (None, Some(fight), Some(scene)) = (&self.cinema, &self.fight, &mut self.scene) {
             let (state, progress) = self.replay.current().map_or((fight, None), |(f, t)| (f, Some(t)));
             let cut = self.cut.filter(|_| progress.is_none());
             let speech = cut.map_or(0., |c| voices::Bank::speech(&self.voices, c, state));
@@ -875,7 +894,7 @@ impl Play {
     fn command(&mut self, side: usize, key: Key) -> Result<bool> {
         // (in a match the attacks and directions are the fighter's)
         let menu = self.screen != Screen::Fight || self.pause.is_some() || self.training.show.is_some() || matches!(key, Key::Start | Key::Back) || self.fight.as_ref().is_some_and(Fight::match_over);
-        if side > 1 || !menu {
+        if side > 1 || !menu || self.naming() {
             return Ok(false);
         }
         if self.cinema.is_none() && self.screen == Screen::Title && key == Key::Back {
@@ -924,7 +943,7 @@ impl Play {
     }
 
     fn update(&mut self, input: &Input) -> Result<()> {
-        if input.blurred && self.screen == Screen::Fight && !self.live() {
+        if input.blurred && self.screen == Screen::Fight && self.cinema.is_none() && !self.live() {
             if self.pause.is_none() {
                 self.open_pause(0);
             }
@@ -932,6 +951,7 @@ impl Play {
                 pause.still = true;
             }
         }
+        self.records.played = self.records.played.saturating_add(1);
         // (the picture's shape matters only when it is drawn)
         if self.screen == Screen::Meeting && self.tick >= self.entered + MEETING {
             self.start(&Sdk::default())?;
@@ -956,11 +976,16 @@ impl Play {
             self.end_cinema(false);
         }
         self.music();
+        self.write_name(input.pads[0]);
+        let naming = self.naming();
         if let Some(movie) = &mut self.cinema {
+            // (the last picture stays until the name is written)
+            movie.waits = naming;
             if movie.step().unwrap_or_else(|e| {
                 kumite_sdk::log(&format!("cinematic: {e:#}"));
                 true
-            }) {
+            }) && !naming
+            {
                 self.end_cinema(false);
             }
             return Ok(());
@@ -1013,6 +1038,10 @@ impl Play {
                     }
                 }
                 _ => {}
+            }
+            if self.cut.is_none() && matches!(cut.shot, Shot::Naming | Shot::End | Shot::Ranking(_)) {
+                self.after(cut.shot);
+                return Ok(());
             }
             if self.cut.is_none() && fight.match_over() {
                 return self.go_on();
@@ -1091,17 +1120,20 @@ impl Play {
     }
     /// What follows a decided match by itself.
     fn go_on(&mut self) -> Result<()> {
-        let lost = self.fight.as_ref().is_some_and(|f| f.result == Some(1));
-        if self.mode == Mode::Arcade && lost && self.waited < 2 {
-            // (so it is offered once)
-            self.waited = 2;
-            self.cut = Some(Cut { shot: Shot::Continue(0), tick: 0, take: 0 });
-            return Ok(());
-        }
-        if self.next_bout() {
+        if !self.offer() && self.next_bout() {
             self.meet()?;
         }
         Ok(())
+    }
+    /// Asks once, after a lost Arcade match, whether to go on.
+    fn offer(&mut self) -> bool {
+        let lost = self.fight.as_ref().is_some_and(|f| f.result == Some(1));
+        let asks = self.mode == Mode::Arcade && lost && self.waited < 2;
+        if asks {
+            self.waited = 2;
+            self.cut = Some(Cut { shot: Shot::Continue(0), tick: 0, take: 0 });
+        }
+        asks
     }
 }
 
@@ -1563,7 +1595,7 @@ mod mode_tests {
         assert!(g.screen == Screen::Fight && g.fight.as_ref().unwrap().match_over());
         assert!(g.cut.unwrap().holding(g.fight.as_ref().unwrap()) && g.pause.is_none());
         assert!(!g.choose(0, Key::Start));
-        assert!(g.screen == Screen::Roster && g.cut.is_none());
+        assert!(matches!(g.cut, Some(Cut { shot: Shot::Naming, .. })));
         Ok(())
     }
 
@@ -1631,7 +1663,8 @@ mod mode_tests {
                 assert_eq!((g.picks[1], g.series.cleared, g.series.finished), (opponent, 0, None));
             } else {
                 assert!(until(&mut g, &|g| matches!(g.cut, Some(Cut { shot: Shot::Over(0), .. }))));
-                assert!(until(&mut g, &|g| g.screen == Screen::Roster) && g.fight.is_none());
+                assert!(until(&mut g, &|g| matches!(g.cut, Some(Cut { shot: Shot::Ranking(24), .. }))));
+                assert!(until(&mut g, &|g| g.screen == Screen::Title) && g.fight.is_none());
             }
         }
         Ok(())
@@ -1651,14 +1684,32 @@ mod mode_tests {
                 assert_eq!((g.names[g.picks[1]].as_str(), STAGES[g.stage]), ("INFERNO", 160));
             }
             result(&mut g, 0, 10);
+            g.new_record = g.records.enter(List::Arcade, 0, Run { ticks: 1, ..Run::default() }) || n > 0;
             assert_eq!(g.choose(0, Key::Start), n < 7);
         }
-        assert!(g.screen == Screen::Roster);
+        // The ending with the name of the record over it, GAME OVER, the ranking and the title screen.
         assert_eq!(g.cinema.as_ref().unwrap().item, cinema::Item::Movie(2));
+        assert!(g.entry.is_some() && !g.naming());
         g.choose(0, Key::Start);
         assert_eq!(g.cinema.as_ref().unwrap().item, cinema::Item::Story(0));
-        g.choose(0, Key::Back);
-        assert!(g.cinema.is_none() && g.screen == Screen::Roster);
+        let tick = |g: &mut Play, n: usize, pad: u16| {
+            (0..n).try_for_each(|_| g.update(&Input { pads: [pad, 0, 0, 0], keys: (pad != 0).then_some((0, Key::Button(2))).into_iter().collect(), ..Input::default() }))
+        };
+        tick(&mut g, 131, 0)?;
+        tick(&mut g, 1, 4)?;
+        tick(&mut g, 4 * 480 + 500, 0)?;
+        assert!(g.naming() && g.cinema.is_some(), "the last picture waits for the name");
+        tick(&mut g, 1, 256)?;
+        assert_eq!(g.records.best(List::Arcade, 0).unwrap().name, "A");
+        tick(&mut g, 243 + 200, 0)?;
+        assert!(g.entry.is_none() && g.cinema.is_none());
+        tick(&mut g, 2, 0)?;
+        assert!(matches!(g.cut, Some(Cut { shot: Shot::End, .. })));
+        tick(&mut g, 480, 0)?;
+        assert!(matches!(g.cut, Some(Cut { shot: Shot::Ranking(24), .. })));
+        g.cut.as_mut().unwrap().tick = 60;
+        g.choose(0, Key::Start);
+        assert!(g.screen == Screen::Title && g.fight.is_none());
         Ok(())
     }
     #[test]
@@ -1688,7 +1739,8 @@ mod mode_tests {
             result(&mut g, 0, 33);
             g.fight.as_mut().unwrap().finished = 0;
             g.update_record();
-            assert_eq!(g.records.survival[0].1, n);
+            // (three wins are there from the start)
+            assert_eq!(g.records.best(List::Survival, 0).map(|r| r.count), (n >= 3).then_some(n));
             g.fight.as_mut().unwrap().finished = 31;
             assert!(g.choose(0, Key::Start));
             load(&mut g)?;
@@ -1696,10 +1748,9 @@ mod mode_tests {
         }
         result(&mut g, 1, LIFE);
         assert!(!g.choose(0, Key::Start));
-        let records = Records::load(24);
-        assert_eq!(records.time_attack[0].0, 616);
-        assert_eq!(records.survival[0].1, 4);
-        assert_eq!(records.survival[1].1, 0);
+        let records = records::Records::load();
+        assert_eq!(records.best(List::Standard, 0).map(|r| r.ticks), Some(616));
+        assert_eq!(records.best(List::Survival, 0).map(|r| r.count), Some(4));
         Ok(())
     }
 }

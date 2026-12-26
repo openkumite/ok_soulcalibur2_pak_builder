@@ -560,7 +560,7 @@ impl Scene {
         self.arena.stage.meshes(&mut meshes);
         for (i, p) in self.players.iter().enumerate() {
             match self.shot {
-                Some(Shot::Arena) => break,
+                Some(Shot::Arena | Shot::Naming | Shot::Ranking(_)) => break,
                 Some(Shot::Entrance(n) | Shot::Victory(n)) if i != n => continue,
                 _ => {}
             }
