@@ -30,7 +30,7 @@ pub fn number(index: usize) -> usize {
 }
 
 /// Texts as they are written, with their line breaks and colours (`#1`).
-fn strings(data: &[u8], expected: usize) -> Result<Vec<String>> {
+pub fn strings(data: &[u8], expected: usize) -> Result<Vec<String>> {
     (0..expected).map(|i| Ok(pages(data, expected, i, 1)?.remove(0))).collect()
 }
 /// A text and up to `most - 1` of those that follow it as further pages.
@@ -63,6 +63,9 @@ pub struct Book {
     pub objectives: Vec<String>,
     /// What the first lesson's teacher says, from `lesson::FIRST` on.
     pub lesson: Vec<String>,
+    /// The pages after a new game's story, and what is asked between two rounds that double the prize, with the help of both answers.
+    pub tutorial: Vec<String>,
+    pub wager: [String; 3],
     /// The pages of each chapter's scenario, and what is told of each mission.
     pub story: Vec<Vec<String>>,
     pub tales: Vec<String>,
@@ -84,7 +87,9 @@ impl Book {
         let text = data::record(root, 2, 26)?;
         let text = sections(&text);
         let said = strings(text.get(2).context("missing weapon text")?, 532)?;
-        let lines = strings(text.get(7).context("missing mission text")?, 215)?;
+        let mission = text.get(7).context("missing mission text")?;
+        let (lines, tutorial) = (strings(mission, 215)?, pages(mission, 215, 20, 9)?);
+        let wager = [19, 63, 62].map(|i| lines[i].clone());
         let lesson = lines[lesson::FIRST..=lesson::LAST].to_vec();
         let objectives = lines[97..97 + COUNT].to_vec();
         let names = strings(&data::record(root, 2, 399)?, 537)?;
@@ -102,13 +107,15 @@ impl Book {
         }
         let missions = tables::read(&sections(&data::record(root, 2, 5)?))?;
         let atlas = Atlas::read(kumite_fs::read(&root.join("tables.bin")).ok().as_deref());
-        Ok(Self { titles, map, labels, objectives, lesson, story, tales, weapons, about, atlas, missions })
+        Ok(Self { titles, map, labels, objectives, lesson, story, tales, weapons, about, atlas, missions, tutorial, wager })
     }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Progress {
+    /// The player's.
+    pub name: String,
     cleared: [u64; 2],
     pub gold: u32,
     pub xp: u32,
@@ -123,6 +130,10 @@ pub struct Progress {
     seen: u16,
 }
 impl Progress {
+    /// There is something to go on with.
+    pub fn started(&self) -> bool {
+        !self.name.is_empty() || self.hero.is_some() || self.xp > 0
+    }
     pub fn level(&self) -> u32 {
         atlas::level(self.xp)
     }

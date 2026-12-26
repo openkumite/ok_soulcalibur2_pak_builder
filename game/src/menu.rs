@@ -29,10 +29,16 @@ enum Go {
     Open(Page),
     Play(Mode, usize),
     Movie(usize),
+    NewGame,
     Settings,
     Records,
 }
 type Item = (&'static str, &'static str, Go);
+const WEAPON_MASTER: [Item; 3] = [
+    ("Continue", "Continue Weapon Master from where you\nleft off.", Go::Play(Mode::WeaponMaster, 0)),
+    ("New Game", "Start Weapon Master from the beginning.", Go::NewGame),
+    ("Museum", "View a variety of acquired items.", Go::Open(Page::Museum)),
+];
 const LEFT: [Item; 3] = [
     ("Original", "Play various modes.", Go::Open(Page::Original)),
     ("Weapon Master", "Travel the lands collecting weapons.\n(1-Player)", Go::Open(Page::WeaponMaster)),
@@ -47,7 +53,8 @@ impl Page {
             _ => "",
         }
     }
-    fn items(self) -> &'static [Item] {
+    /// `started`: there is a game of Weapon Master to go on with.
+    fn items(self, started: bool) -> &'static [Item] {
         match self {
             Self::Original => &[
                 ("Arcade", "Normal Arcade Mode. (1-Player)", Go::Play(Mode::Arcade, 0)),
@@ -63,11 +70,15 @@ impl Page {
                 ("Alternative", "8-stages, best 2 out of 3 rounds.\n(Difficulty: Hard)", Go::Play(Mode::TimeAttack, 1)),
                 ("Extreme", "16-stages, 1 round battles.\n(Difficulty: Very Hard)", Go::Play(Mode::TimeAttack, 2)),
             ],
-            Self::WeaponMaster => {
-                &[("Continue", "Continue Weapon Master from where you\nleft off.", Go::Play(Mode::WeaponMaster, 0)), ("Museum", "View a variety of acquired items.", Go::Open(Page::Museum))]
-            }
+            Self::WeaponMaster => &WEAPON_MASTER[usize::from(!started)..],
             Self::Museum => &[("Battle Theater", "Watch two CPU opponents.", Go::Play(Mode::Watch, 0)), ("Demo Theater", "View the opening movies.", Go::Open(Page::Demo))],
-            Self::Demo => &[("Opening (Home Ver.)", "", Go::Movie(0)), ("Opening (Arcade Ver.)", "", Go::Movie(1))],
+            Self::Demo => &[
+                ("Weapon Master Opening", "View the Weapon Master Mode opening.", Go::Movie(3)),
+                ("Weapon Master Ending", "View the Weapon Master Mode ending.", Go::Movie(4)),
+                ("Opening (Home Ver.)", "View the consumer version opening movie.", Go::Movie(0)),
+                ("Opening (Arcade Ver.)", "View the arcade version opening movie.", Go::Movie(1)),
+                ("Ending (Arcade Ver.)", "View the arcade version ending movie.", Go::Movie(2)),
+            ],
             Self::Options => &[("Game Settings", "Change game settings.", Go::Settings), ("Records", "View game records.", Go::Records)],
         }
     }
@@ -79,25 +90,26 @@ pub struct Menu {
     left: usize,
     open: Vec<(Page, usize)>,
     since: usize,
+    pub started: bool,
 }
 impl Menu {
     /// The menu with this mode chosen.
-    pub fn at(mode: Mode, variant: usize) -> Self {
+    pub fn at(mode: Mode, variant: usize, started: bool) -> Self {
         let wanted = Go::Play(mode, variant);
-        let find = |page: Page| page.items().iter().position(|i| i.2 == wanted).map(|i| (page, i));
+        let find = |page: Page| page.items(started).iter().position(|i| i.2 == wanted).map(|i| (page, i));
         let (left, open) = if let Some(at) = find(Page::TimeAttack) {
             (0, vec![(Page::Original, 2), at])
         } else if let Some(at) = find(Page::Museum) {
-            (1, vec![(Page::WeaponMaster, 1), at])
-        } else if let Some(at) = find(Page::WeaponMaster) {
-            (1, vec![at])
+            (1, vec![(Page::WeaponMaster, 1 + usize::from(started)), at])
+        } else if mode == Mode::WeaponMaster {
+            (1, vec![(Page::WeaponMaster, 0)])
         } else {
             (0, find(Page::Original).into_iter().collect())
         };
-        Self { left, open, since: 0 }
+        Self { left, open, since: 0, started }
     }
     fn chosen(&self) -> &'static Item {
-        self.open.last().map_or(&LEFT[self.left], |&(page, i)| &page.items()[i])
+        self.open.last().map_or(&LEFT[self.left], |&(page, i)| &page.items(self.started)[i])
     }
 }
 
@@ -266,7 +278,7 @@ impl Play {
         let menu = &mut self.menu;
         menu.since = self.tick;
         if let Some((page, i)) = menu.open.last_mut() {
-            *i = moved(*i, page.items().len(), key);
+            *i = moved(*i, page.items(menu.started).len(), key);
         } else {
             menu.left = moved(menu.left, LEFT.len(), key);
         }
@@ -288,7 +300,11 @@ impl Play {
                 self.variant = variant;
                 self.begin_mode();
             }
-            Go::Movie(id) => self.cinema = cinema::Player::new(&self.root, cinema::Item::Movie(id)).ok(),
+            Go::Movie(id) => self.cinema = cinema::Player::new(&self.root, cinema::Item::numbered(id)).ok(),
+            Go::NewGame => {
+                (self.mode, self.variant) = (Mode::WeaponMaster, 0);
+                self.master_new();
+            }
             Go::Settings => self.screen = Screen::Settings,
             Go::Records => self.screen = Screen::Records,
         }
@@ -335,6 +351,11 @@ fn clouds(b: &mut Board<'_>, tick: usize) -> Result<()> {
         }
     }
     Ok(())
+}
+/// What lies behind a new game's name.
+pub(super) fn entry(b: &mut Board<'_>, tick: usize) -> Result<()> {
+    clouds(b, tick)?;
+    head(b, ROSTER, 3)
 }
 /// The bronze head of a menu, mirrored in the middle.
 fn head(b: &mut Board<'_>, record: usize, index: usize) -> Result<()> {
@@ -396,7 +417,7 @@ pub fn mode(game: &mut Play, p: &Painter) -> Result<()> {
         b.text(MIDDLE, -1, [271., 89.], 1., way, page.title());
         row = 1;
     }
-    for (i, (name, _, go)) in page.items().iter().enumerate() {
+    for (i, (name, _, go)) in page.items(menu.started).iter().enumerate() {
         let (x, y) = (8. * (i + row) as f32, 40. * (i + row) as f32);
         b.light(MENU, 0, [237.9 + x, 86.9 + y, 581.9 + x, 118.9 + y], [0., 0., 344., 32.], C::WHITE)?;
         if chosen == Some(i) {
@@ -871,7 +892,7 @@ mod tests {
     fn every_mode_is_in_the_menu_and_opens_where_it_is() {
         for mode in Mode::ALL {
             for variant in 0..if mode == Mode::TimeAttack { 3 } else { 1 } {
-                assert_eq!(Menu::at(mode, variant).chosen().2, Go::Play(mode, variant));
+                assert_eq!(Menu::at(mode, variant, true).chosen().2, Go::Play(mode, variant));
             }
         }
     }

@@ -63,7 +63,7 @@ fn pane(b: &Board<'_>, [x, y, right, bottom]: [f32; 4]) {
         b.fill([r - wide, t + wide, r, u - wide], color);
     }
 }
-fn heading(b: &mut Board<'_>, text: &str) {
+pub(super) fn heading(b: &mut Board<'_>, text: &str) {
     let brown = flat(0x3c, 0x1a, 5, 0x66);
     let [beyond, _] = b.beyond();
     b.fill([-beyond, 24., 160., 56.], brown);
@@ -71,7 +71,7 @@ fn heading(b: &mut Board<'_>, text: &str) {
     b.text(MIDDLE, -1, [22., 29.], 1., C::WHITE, text);
 }
 /// The band at the foot: what is chosen, and what the buttons (0 square, 1 triangle, 2 cross) do.
-fn foot(b: &Board<'_>, help: &str, buttons: &[(usize, &str)]) {
+pub(super) fn foot(b: &Board<'_>, help: &str, buttons: &[(usize, &str)]) {
     let [beyond, _] = b.beyond();
     let two = help.contains('\n');
     b.fill([-beyond, if two { 370. } else { 392. }, 640. + beyond, 424.], flat(0, 0, 0, 0x66));
@@ -98,7 +98,7 @@ fn bearer(b: &mut Board<'_>, game: &Play) -> Result<()> {
     let tile = super::menu::tile(hero, game.outfits[0]);
     b.tile(tile, [92., 312., 147.8, 367.8], C::WHITE)?;
     let level = c.profile.level();
-    b.text(MIDDLE, -1, [153., 310.], 1., C::WHITE, &game.names[hero]);
+    b.text(MIDDLE, -1, [153., 310.], 1., C::WHITE, game.hero());
     let lv = format!("Lv.{level}");
     b.text(SMALL, -1, [152., 332.], 1., ink(YELLOW), &lv);
     b.text(SMALL, -1, [152. + b.width(SMALL, 1., &lv) + 12., 332.], 1., C::WHITE, c.book.atlas.rank(level));
@@ -456,7 +456,7 @@ fn bearers(b: &Board<'_>, game: &Play, one: Option<usize>) {
     for side in (0..2).filter(|&s| one.is_none_or(|o| o == s)) {
         let role = c.encounter().battles.get(c.wave).and_then(|battle| battle.role(&c.book.atlas.cast));
         let (name, title) = match role {
-            _ if side == 0 => (game.names[game.picks[0]].clone(), c.book.atlas.rank(c.profile.level())),
+            _ if side == 0 => (game.hero().to_owned(), c.book.atlas.rank(c.profile.level())),
             Some(role) => (format!("<{}>", role.name), role.title.as_str()),
             None if one.is_some() => (game.names[game.picks[1]].clone(), ""),
             None => continue,
@@ -535,6 +535,19 @@ pub(super) fn paint(game: &mut Play, p: &Painter) -> Result<()> {
     game.art = art;
     shown
 }
+/// A question with its two answers.
+fn ask(b: &mut Board<'_>, [x, y, right, bottom]: [f32; 4], question: &str, row: usize, time: f32) {
+    pane(b, [x, y, right, bottom]);
+    for (i, line) in question.lines().enumerate() {
+        b.text(SMALL, 0, [320., y + 14. + 20. * i as f32], 1., C::WHITE, line);
+    }
+    b.fill([x + 9., bottom - 60., right - 9., bottom - 58.], C::WHITE);
+    let line = |i: usize| bottom - 49. + 24. * i as f32;
+    shine(b, [x + 1., line(row) - 2., right - 1., line(row) + 21.], time, C::from_rgb(0xcc, 0xcc, 0xcc));
+    for (i, text) in ["Yes", "No"].into_iter().enumerate() {
+        b.text(SMALL, 0, [320., line(i)], 1., if i == row { chosen(time) } else { C::WHITE }, text);
+    }
+}
 fn screen(game: &Play, b: &mut Board<'_>) -> Result<()> {
     let c = &game.campaign;
     let time = game.tick.wrapping_sub(c.since) as f32;
@@ -546,21 +559,32 @@ fn screen(game: &Play, b: &mut Board<'_>) -> Result<()> {
     let n = c.chapter();
     let title = format!("Chapter {}{{{}}}", n + 1, c.book.map[n]);
     match c.view {
+        View::Name(at) => {
+            super::menu::entry(b, game.tick)?;
+            return super::naming::keyboard(b, &c.naming, Some(at), game.tick as f32);
+        }
+        View::Sign(answer) => {
+            super::menu::entry(b, game.tick)?;
+            super::naming::keyboard(b, &c.naming, None, game.tick as f32)?;
+            super::naming::sign(b, &c.naming, c.profile.started(), answer, time);
+            return Ok(());
+        }
+        View::Tutorial(page) => return super::naming::tutorial(b, c, page),
+        View::Wager(row) => {
+            area(b, c, game.tick, game.tick as f32)?;
+            ask(b, [73., 101., 567., 295.], &c.book.wager[0].replace("%d", &c.stake().to_string()), row, time);
+            heading(b, &title);
+            purse(b, c.profile.xp, c.profile.gold);
+            foot(b, &c.book.wager[1 + row].replace("%d", &(c.stake() * [2, 1][row]).to_string()), &[(2, "Confirm")]);
+            return Ok(());
+        }
         View::Heroes(cell) => return heroes(b, game, cell),
         View::Card => return card(b, c, time),
         View::Story(page) => return story(b, c, page),
         View::Dungeon | View::Leave(_) => {
             dungeon(b, c, time)?;
             if let View::Leave(row) = c.view {
-                pane(b, [175., 151., 465., 275.]);
-                b.text(SMALL, 0, [320., 165.], 1., C::WHITE, "Exit Dungeon and return");
-                b.text(SMALL, 0, [320., 185.], 1., C::WHITE, "to the Area Map?");
-                b.fill([184., 215., 456., 217.], C::WHITE);
-                let y = 226. + 24. * row as f32;
-                shine(b, [176., y - 2., 464., y + 21.], time, C::from_rgb(0xcc, 0xcc, 0xcc));
-                for (i, text) in ["Yes", "No"].into_iter().enumerate() {
-                    b.text(SMALL, 0, [320., 226. + 24. * i as f32], 1., if i == row { chosen(time) } else { C::WHITE }, text);
-                }
+                ask(b, [175., 151., 465., 275.], "Exit Dungeon and return\nto the Area Map?", row, time);
             }
             return Ok(());
         }
@@ -594,6 +618,10 @@ fn screen(game: &Play, b: &mut Board<'_>) -> Result<()> {
             bearer(b, game)?;
             commands(b, row, time);
             foot(b, COMMANDS[row].1, &[(2, "Confirm"), (1, "Close")]);
+        }
+        View::Exit(row) => {
+            ask(b, [211., 103., 429., 261.], "Return to the Title\nScreen?", row, time);
+            foot(b, if row == 0 { COMMANDS[4].1 } else { COMMANDS[0].1 }, &[(2, "Confirm"), (1, "Close")]);
         }
         View::Weapons(row) => {
             weapons(b, c, game.picks[0], row, time);

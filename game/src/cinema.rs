@@ -1,6 +1,11 @@
 //! Original US Sofdec movies and the illustrated Arcade epilogues.
 //! Timelines use the engine's 60 Hz clock, independent of redraw rate.
-use super::Key;
+use super::{
+    board::Board,
+    hud::Art,
+    tale::{self, Tale},
+    Key,
+};
 use anyhow::{ensure, Context, Result};
 use kumite_sdk::ui::{pos2, vec2, Align2, Color32, FontId, Painter, Rect, Texture};
 use ok_pak_assets::console::formats::pss;
@@ -17,6 +22,18 @@ const FADE: usize = 24;
 pub(super) enum Item {
     Movie(usize),
     Story(usize),
+    /// Weapon Master's opening and ending.
+    Tale(usize),
+}
+impl Item {
+    /// The movies, and the two tales after them.
+    pub fn numbered(n: usize) -> Self {
+        if n > 2 {
+            Self::Tale(n - 3)
+        } else {
+            Self::Movie(n)
+        }
+    }
 }
 
 // The story bank orders Charade, Necrid, Yun and the platform guests
@@ -89,10 +106,11 @@ enum Media {
     Loading,
     Film(Box<pss::Movie>),
     Book(Pages),
+    Tale(Box<Tale>),
 }
 pub(super) struct Player {
     pub item: Item,
-    path: PathBuf,
+    paths: Vec<PathBuf>,
     next: Option<usize>,
     media: Media,
     tick: usize,
@@ -103,13 +121,16 @@ pub(super) struct Player {
 }
 impl Player {
     pub fn new(root: &Path, item: Item) -> Result<Box<Self>> {
-        let path = match item {
-            Item::Movie(n @ 0..=2) => root.join(format!("movie/{n}.sfd")),
-            Item::Movie(_) => anyhow::bail!("--movie expects 0, 1 or 2"),
-            Item::Story(slot) => root.join(format!("olk/2-{}.bin", 65 + story_index(slot).context("no individual ending for this fighter")?)),
+        let paths = match item {
+            Item::Movie(n) => vec![root.join(format!("movie/{n}.sfd"))],
+            Item::Story(slot) => vec![root.join(format!("olk/2-{}.bin", 65 + story_index(slot).context("no individual ending for this fighter")?))],
+            Item::Tale(n) => {
+                ensure!(n < 2, "--movie expects 0 to 4");
+                Tale::files(root, n)
+            }
         };
-        kumite_fs::prefetch(std::slice::from_ref(&path));
-        Ok(Box::new(Self { item, path, next: None, media: Media::Loading, tick: 0, decoded: 0, pixels: None, texture: None, sound: None }))
+        kumite_fs::prefetch(&paths);
+        Ok(Box::new(Self { item, paths, next: None, media: Media::Loading, tick: 0, decoded: 0, pixels: None, texture: None, sound: None }))
     }
     pub fn finale(root: &Path, fighter: usize) -> Result<Box<Self>> {
         let mut out = Self::new(root, Item::Movie(2))?;
@@ -119,12 +140,17 @@ impl Player {
     pub fn next(&self, root: &Path) -> Option<Box<Self>> {
         self.next.and_then(|i| Self::new(root, Item::Story(i)).ok())
     }
-    pub fn load(&mut self, with_audio: bool) -> Result<bool> {
-        if !matches!(self.media, Media::Loading) || !kumite_fs::ready(std::slice::from_ref(&self.path)) {
+    pub fn load(&mut self, root: &Path, with_audio: bool) -> Result<bool> {
+        if !matches!(self.media, Media::Loading) || !kumite_fs::ready(&self.paths) {
             return Ok(false);
         }
-        let bytes = kumite_fs::read(&self.path)?;
+        if let Item::Tale(n) = self.item {
+            self.media = Media::Tale(Box::new(Tale::new(root, n)?));
+            return Ok(true);
+        }
+        let bytes = kumite_fs::read(&self.paths[0])?;
         self.media = match self.item {
+            Item::Tale(_) => unreachable!("read above"),
             Item::Story(slot) => Media::Book(Pages::read(&bytes, story_index(slot).context("missing ending")?)?),
             Item::Movie(_) => {
                 let bytes: Arc<[u8]> = bytes.into();
@@ -145,12 +171,21 @@ impl Player {
             kumite_sdk::music(pcm.rate, None, 1., &pcm.samples);
         }
     }
+    /// The track that plays under it.
+    pub fn track(&self) -> usize {
+        match (self.item, &self.media) {
+            (Item::Tale(1), Media::Tale(tale)) if tale.tick() >= tale::NAMES => tale::MUSIC[2],
+            (Item::Tale(n), _) => tale::MUSIC[n],
+            _ => 75,
+        }
+    }
     pub fn step(&mut self) -> Result<bool> {
         self.seek(self.tick + 1)
     }
     pub fn seek(&mut self, tick: usize) -> Result<bool> {
         match &mut self.media {
             Media::Loading => return Ok(false),
+            Media::Tale(tale) => return Ok(tale.step()),
             Media::Book(pages) => {
                 if tick / PAGE >= pages.lines.len() {
                     return Ok(true);
@@ -189,9 +224,12 @@ impl Player {
             _ => false,
         }
     }
-    pub fn paint(&mut self, p: &Painter) {
+    pub fn paint(&mut self, p: &Painter, art: &mut Art, root: &Path) -> Result<()> {
         let screen = p.screen;
         p.rect_filled(screen, 0., Color32::BLACK);
+        if let Media::Tale(tale) = &self.media {
+            return tale.paint(&mut Board::new(p, art, root));
+        }
         if let Some((size, rgba)) = self.pixels.take() {
             if let Some(t) = &self.texture {
                 t.set(size, &rgba)
@@ -201,7 +239,7 @@ impl Player {
         }
         let Some(tex) = &self.texture else {
             p.text(screen.center(), Align2::CENTER_CENTER, "LOADING", FontId::proportional(20.), Color32::WHITE);
-            return;
+            return Ok(());
         };
         let aspect = if self.item == Item::Movie(0) { 16. / 9. } else { 4. / 3. };
         let h = screen.height().min(screen.width() / aspect);
@@ -221,6 +259,7 @@ impl Player {
             let loc = pos2(rect.center().x, rect.top() + h * 0.866);
             p.text(loc, Align2::CENTER_CENTER, text, FontId::proportional(size), Color32::from_rgba_unmultiplied(255, 244, 211, alpha));
         }
+        Ok(())
     }
 }
 
@@ -252,7 +291,7 @@ mod tests {
                 assert!((19..=22).contains(&i));
                 continue;
             };
-            assert!(player.load(false)?);
+            assert!(player.load(&root, false)?);
             assert!(!player.seek(PAGE * 2)?, "missing second picture for {i}");
             assert_eq!(player.decoded, 2);
             assert!(!player.input(Key::Left));
@@ -267,7 +306,7 @@ mod tests {
         let root = PathBuf::from(std::env::var_os("OK_SC2").unwrap());
         for (id, count) in [4464, 719, 479].into_iter().enumerate() {
             let mut movie = Player::new(&root, Item::Movie(id))?;
-            assert!(movie.load(true)?);
+            assert!(movie.load(&root, true)?);
             let sound = movie.sound.take().context("missing movie audio")?;
             assert_eq!((sound.channels, sound.rate), (2, 48000));
             assert!(!movie.seek(60)?);

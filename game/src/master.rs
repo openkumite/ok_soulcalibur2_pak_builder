@@ -1,5 +1,6 @@
 use super::menu::{backs, confirms, moved};
-use super::{Key, Play, Screen, Series, STAGES};
+use super::naming::{typed, Typed};
+use super::{cinema, Key, Play, Screen, Series, STAGES};
 use crate::rules::{
     master::{self, Book, Progress, COUNT, HEROES, PLACES},
     Fight, LIFE,
@@ -17,6 +18,10 @@ pub(super) struct Run {
 /// What Weapon Master shows.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum View {
+    /// A new game's name: the chosen key, and whether it is right (0: yes).
+    Name([usize; 2]),
+    Sign(usize),
+    Tutorial(usize),
     /// Its Character Select: the grid's cell.
     Heroes(usize),
     /// A chapter's title, and its scenario's page.
@@ -27,6 +32,8 @@ pub(super) enum View {
     /// A mission's text from this line on.
     Mission(usize),
     Menu(usize),
+    /// Out of the mode? 0: yes.
+    Exit(usize),
     Weapons(usize),
     /// The line, and the answer (0: yes) once it is asked whether to buy.
     Shop(usize, Option<usize>),
@@ -34,6 +41,8 @@ pub(super) enum View {
     Dungeon,
     /// Out of the dungeon? 0: yes.
     Leave(usize),
+    /// On to a round that doubles the prize? 0: yes.
+    Wager(usize),
     /// How the mission ended: which of the lines.
     Result(usize),
 }
@@ -48,6 +57,9 @@ pub(super) struct Campaign {
     remaining: usize,
     pub book: Book,
     pub profile: Progress,
+    pub naming: String,
+    /// The last mission was won for the first time.
+    finale: bool,
     pub index: usize,
     pub view: View,
     /// Behind the menus: the world's map and not the area's.
@@ -62,9 +74,12 @@ pub(super) struct Campaign {
 }
 /// The Command Menu's lines and what they are for.
 pub(super) const COMMANDS: [(&str, &str); 5] =
-    [("Close", "Close this menu."), ("Weapon Select", "Change weapon."), ("Character Select", "Change character."), ("Shop", "Buy weapons and items."), ("Exit", "Return to the Mode Select Screen.")];
+    [("Close", "Close this menu."), ("Weapon Select", "Change weapon."), ("Character Select", "Change character."), ("Shop", "Buy weapons and items."), ("Exit", "Return to the Title Screen.")];
 /// The ticks of a chapter's title.
 pub(super) const CARD: usize = 200;
+/// The last mission of the last chapter, and the places whose prize doubles with every round.
+const LAST: usize = 38;
+const DOUBLED: [usize; 3] = [18, 50, 53];
 /// What a lost mission still gives, of each.
 const CONSOLATION: u32 = 100;
 
@@ -74,7 +89,11 @@ impl Campaign {
         let mut profile: Progress = crate::saved("weapon_master");
         profile.restore_prizes(&book);
         let index = (0..COUNT).find(|&id| profile.open(id) && !profile.done(id)).unwrap_or_default();
-        Ok(Self { book, run: None, remaining: 0, profile, index, view: View::World, world: true, since: 0, outcome: None, news: Vec::new(), wave: 0, life: LIFE })
+        Ok(Self { book, run: None, remaining: 0, profile, naming: String::new(), finale: false, index, view: View::World, world: true, since: 0, outcome: None, news: Vec::new(), wave: 0, life: LIFE })
+    }
+    /// The gold that is won so far.
+    pub fn stake(&self) -> u32 {
+        self.encounter().gold << if DOUBLED.contains(&self.place()) { self.wave } else { 0 }
     }
     pub fn place(&self) -> usize {
         self.index % PLACES
@@ -187,6 +206,40 @@ impl Play {
         };
         self.show(view);
     }
+    /// Asks for a new game's name.
+    pub(super) fn master_new(&mut self) {
+        self.screen = Screen::Master;
+        self.campaign.naming.clear();
+        self.show(View::Name([0; 2]));
+    }
+    /// The name was right: what was held is gone, and the story begins.
+    fn master_begin(&mut self) {
+        let c = &mut self.campaign;
+        c.profile = Progress::default();
+        c.profile.name = std::mem::take(&mut c.naming).trim().to_owned();
+        c.profile.restore_prizes(&c.book);
+        (c.index, c.run, c.world, c.outcome) = (0, None, true, None);
+        c.news.clear();
+        crate::keep("weapon_master", &c.profile);
+        if !self.available(self.picks[0]) {
+            self.pick(0, 0);
+        }
+        self.show(View::Tutorial(0));
+        self.tell(0);
+    }
+    /// Weapon Master's opening or ending.
+    fn tell(&mut self, which: usize) {
+        self.cinema = cinema::Player::new(&self.root, cinema::Item::Tale(which)).ok();
+    }
+    /// What the player is called.
+    pub(super) fn hero(&self) -> &str {
+        let name = &self.campaign.profile.name;
+        if name.is_empty() {
+            &self.names[self.picks[0]]
+        } else {
+            name
+        }
+    }
     fn cell(&self) -> usize {
         HEROES.iter().position(|&f| f == self.picks[0]).unwrap_or_default()
     }
@@ -224,6 +277,21 @@ impl Play {
         let menu = key == Key::Start;
         let step = if ok { 2 } else { usize::from(back) };
         match (self.campaign.view, step) {
+            (View::Name(mut at), _) => {
+                let did = typed(&mut at, &mut self.campaign.naming, key);
+                self.campaign.view = View::Name(at);
+                match did {
+                    Typed::Still => {}
+                    Typed::Done => self.show(View::Sign(usize::from(self.campaign.profile.started()))),
+                    Typed::Leave => self.screen = Screen::Mode,
+                }
+            }
+            (View::Sign(row), 0) if matches!(key, Key::Left | Key::Right) => self.campaign.view = View::Sign(1 - row),
+            (View::Sign(0), 2) => self.master_begin(),
+            (View::Sign(_), 1 | 2) => self.show(View::Name([0; 2])),
+            (View::Tutorial(page), 2) if page + 1 < self.campaign.book.tutorial.len() => self.show(View::Tutorial(page + 1)),
+            (View::Tutorial(_), 2) => self.show(View::Heroes(self.cell())),
+            (View::Tutorial(page), 1) if page > 0 => self.show(View::Tutorial(page - 1)),
             (View::Heroes(cell), 0) => {
                 if let Some(way) = way(key) {
                     let mut to = cell;
@@ -322,7 +390,10 @@ impl Play {
             }
             (View::Menu(2), 2) => self.show(View::Heroes(self.cell())),
             (View::Menu(3), 2) => self.show(View::Shop(0, None)),
-            (View::Menu(4), 2) => self.screen = Screen::Mode,
+            (View::Menu(4), 2) => self.show(View::Exit(1)),
+            (View::Exit(row), 0) => self.campaign.view = View::Exit(moved(row, 2, key)),
+            (View::Exit(0), 2) => self.screen = Screen::Title,
+            (View::Exit(_), _) => self.show(View::Menu(4)),
             (View::Menu(_), _) => self.base(),
             (View::Weapons(row), 0) => self.campaign.view = View::Weapons(moved(row, self.campaign.arms(hero).len().max(1), key)),
             (View::Weapons(row), 2) => {
@@ -370,11 +441,20 @@ impl Play {
                 self.show(View::Area);
             }
             (View::Leave(_), _) => self.show(View::Dungeon),
+            (View::Wager(row), 0) => self.campaign.view = View::Wager(moved(row, 2, key)),
+            (View::Wager(0), 2) => {
+                self.next_wave(self.campaign.life);
+                return true;
+            }
+            (View::Wager(1), 2) => self.succeed(),
             (View::Result(i), 1 | 2) if self.tick > self.campaign.since + 30 => {
                 if self.campaign.outcome.as_ref().is_some_and(|o| i + 1 < o.lines.len()) {
                     self.show(View::Result(i + 1));
                 } else {
                     self.leave();
+                    if std::mem::take(&mut self.campaign.finale) {
+                        self.tell(1);
+                    }
                 }
             }
             _ => {}
@@ -414,10 +494,13 @@ impl Play {
         let c = &mut self.campaign;
         c.remaining = remaining;
         if won && c.wave + 1 < c.encounter().battles.len() {
-            c.wave += 1;
-            let battle = c.encounter().battles[c.wave];
-            c.life = if battle.hp[0] > 0 { battle.hp[0] } else { (life + battle.recovery).min(LIFE) };
-            self.mission_opponent();
+            if DOUBLED.contains(&c.place()) {
+                c.life = life;
+                self.leave();
+                self.show(View::Wager(0));
+                return false;
+            }
+            self.next_wave(life);
             return true;
         }
         if won {
@@ -435,16 +518,35 @@ impl Play {
                 }
                 xp = run.xp;
                 gold = run.gold;
-            } else if matches!(c.index % master::PLACES, 18 | 50 | 53) {
-                gold *= 1 << c.wave;
+            } else {
+                self.succeed();
+                return false;
             }
             self.reward(xp, gold);
         } else {
-            let c = &mut self.campaign;
             let held = (c.profile.xp, c.profile.gold);
-            c.profile.fail(CONSOLATION);
-            c.outcome = Some(Outcome { lines: vec!["MISSION FAILED"], xp: [held.0, CONSOLATION], gold: [held.1, CONSOLATION] });
+            // (who lost a wager has nothing)
+            let still = if DOUBLED.contains(&c.place()) && c.wave > 0 { 0 } else { CONSOLATION };
+            c.profile.fail(still);
+            c.outcome = Some(Outcome { lines: vec!["MISSION FAILED"], xp: [held.0, still], gold: [held.1, still] });
         }
+        self.conclude(won);
+        false
+    }
+    /// The next of the mission's fights, after one that left `life`.
+    fn next_wave(&mut self, life: i32) {
+        let c = &mut self.campaign;
+        c.wave += 1;
+        let battle = c.encounter().battles[c.wave];
+        c.life = if battle.hp[0] > 0 { battle.hp[0] } else { (life + battle.recovery).min(LIFE) };
+        self.mission_opponent();
+    }
+    /// The mission is won with what it has given so far.
+    fn succeed(&mut self) {
+        self.reward(self.campaign.encounter().xp, self.campaign.stake());
+        self.conclude(true);
+    }
+    fn conclude(&mut self, won: bool) {
         let c = &mut self.campaign;
         c.profile.note(c.index, won);
         crate::keep("weapon_master", &c.profile);
@@ -455,7 +557,6 @@ impl Play {
         self.name = self.announcer.mission(won);
         self.screen = Screen::Master;
         self.show(View::Result(0));
-        false
     }
     /// A mission won: what it gives, and the roads it opens.
     fn reward(&mut self, xp: u32, gold: u32) {
@@ -463,6 +564,7 @@ impl Play {
         let (held, level, chapter, extra) = ((c.profile.xp, c.profile.gold), c.profile.level(), c.chapter(), c.index >= PLACES);
         let open = |c: &Campaign| (0..PLACES).filter(|&id| c.profile.open(id)).collect::<Vec<_>>();
         let (before, tally) = (open(c), c.profile.tally(chapter, extra));
+        c.finale = c.index == LAST && !c.profile.done(LAST);
         c.profile.complete(c.index, xp, gold);
         c.profile.restore_prizes(&c.book);
         let mut lines = vec!["MISSION SUCCEEDED!"];
