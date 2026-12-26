@@ -313,6 +313,8 @@ pub struct Style {
     pub impact: Animation,
     pub entrances: Vec<Animation>,
     pub victories: Vec<Animation>,
+    /// Which of them is under a run's result.
+    pub result: usize,
     pub strikes: Vec<Attack>,
     pub(super) commands: Commands,
     pub guide: super::practice::Guide,
@@ -333,6 +335,10 @@ fn word(b: &[u8], a: usize) -> Result<usize> {
 }
 
 impl Style {
+    /// How large the body is, Mitsurugi's being 1.
+    pub(crate) fn size(&self) -> f32 {
+        self.rig.get(14).map_or(1., |knee| knee.translation.length() / 0.44)
+    }
     pub fn load(root: &Path, index: usize) -> Result<Self> {
         Self::for_body(root, index, index)
     }
@@ -382,6 +388,7 @@ impl Style {
         let count = half(commands, 206)?;
         ensure!(base + count <= moves.len() / 96, "invalid presentation actions");
         let [intro, victory] = scripts.performances(base, count)?;
+        let result = scripts.pose(base).ok().and_then(|row| victory.iter().position(|&v| v == row)).unwrap_or(0);
         let presentation = |i| -> Result<Animation> {
             let mut anim = clip(i)?;
             if index == body_index {
@@ -656,6 +663,7 @@ impl Style {
             impact: clip(11)?,
             entrances,
             victories,
+            result,
             strikes,
         })
     }

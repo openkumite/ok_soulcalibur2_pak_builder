@@ -15,6 +15,10 @@ pub(super) enum Shot {
     /// The best runs, as many as there are, before the mode is left.
     /// A new record is given its name.
     Naming,
+    /// What the run came to, over its fighter's pose.
+    Result,
+    /// GAME OVER over the same pose, and the tick it came at.
+    Parting(usize),
     /// GAME OVER after Arcade's ending.
     End,
     Ranking(usize),
@@ -39,6 +43,7 @@ impl Cut {
             Shot::Arena | Shot::Continue(_) | Shot::Over(_) | Shot::Naming | Shot::End | Shot::Ranking(_) => return None,
             Shot::Entrance(i) => (i, &fight.actors[i].style.entrances),
             Shot::Victory(i) => (i, &fight.actors[i].style.victories),
+            Shot::Result | Shot::Parting(_) => (0, &fight.actors[0].style.victories),
         };
         Some((seat, clips.get(self.take % clips.len().max(1))?))
     }
@@ -49,6 +54,8 @@ impl Cut {
             Shot::Over(_) => 180,
             Shot::Naming => 1,
             Shot::End => 480,
+            Shot::Result => super::result::STAY,
+            Shot::Parting(since) => since + super::result::PARTING,
             Shot::Ranking(count) => super::records::ranked(count),
             _ => self.clip(fight).map_or(1, |(_, clip)| clip.ticks),
         }
@@ -96,7 +103,7 @@ impl Cut {
 /// not cause the camera to zoom out. Include the feet in inverted poses.
 pub(super) struct Framing {
     center: Vec3,
-    points: [Vec3; 21],
+    pub points: [Vec3; 21],
     pub head: Vec3,
     pub ground: Vec3,
 }

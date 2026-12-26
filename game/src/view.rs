@@ -5,6 +5,7 @@ use super::gpu::{Gpu, Sdk};
 use super::hair::Hair;
 use super::light::{self, Lighting, Patch};
 use super::performance::{Framing, NUMBER};
+use super::result::Lens;
 use super::{Cut, Shot};
 use crate::rules::{data::record, feet::Feet, hands::Hands, Action, Actor, Fight};
 use anyhow::{ensure, Context, Result};
@@ -14,7 +15,7 @@ use ok_soulcalibur2_converter::{
     archive::sections,
     fighter_slot,
     model::{self, Model},
-    texture,
+    texture, FIGHTER_IDS,
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -428,6 +429,7 @@ pub(super) struct Scene {
     arena: Preview<Sdk>,
     players: [Player<Sdk>; 2],
     pub effects: Effects,
+    lens: Option<Lens>,
     shot: Option<Shot>,
     disappeared: [bool; 2],
     weapon_only: bool,
@@ -439,6 +441,7 @@ impl Scene {
             disappeared: [false; 2],
             weapon_only: false,
             shot: None,
+            lens: None,
             effects: Effects::load(root)?,
             players: [Player::load(r, root, &fight.actors[0], outfits[0])?, Player::load(r, root, &fight.actors[1], outfits[1])?],
         })
@@ -447,7 +450,18 @@ impl Scene {
         self.effects.begin();
         let t = cut.tick as f32 / cut.duration(fight) as f32;
         let eased = t * t * (3. - 2. * t);
-        let mut camera = if let Some((i, _)) = cut.clip(fight) {
+        let mut camera = if matches!(cut.shot, Shot::Result | Shot::Parting(_)) {
+            let actor = &fight.actors[0];
+            let body = self.players[0].pose(r, actor, &self.arena.stage.floor, Source::Local(fight, Some(cut)))?;
+            // (Voldo ends head down: the higher of head and hips counts)
+            let head = body.head.with_y(body.head.y.max(body.points[12].y)) + Vec3::Y * (fight.actors[1].style.size() - actor.style.size() - 0.05);
+            let lens = Lens::follow(self.lens, FIGHTER_IDS[actor.slot], cut.tick, head, actor.yaw);
+            self.lens = Some(lens);
+            let mut cam = lens.camera();
+            let slope = self.arena.light.slope();
+            cam.shadow = Some(Shadow { toward: [slope.x, 1., slope.y], floor: body.ground.y, alpha: 0.54, around: [body.ground, body.head].map(|p| p.to_array()) });
+            cam
+        } else if let Some((i, _)) = cut.clip(fight) {
             let actor = &fight.actors[i];
             let body = self.players[i].pose(r, actor, &self.arena.stage.floor, Source::Local(fight, Some(cut)))?;
             let ground = body.ground;
@@ -562,6 +576,7 @@ impl Scene {
             match self.shot {
                 Some(Shot::Arena | Shot::Naming | Shot::Ranking(_)) => break,
                 Some(Shot::Entrance(n) | Shot::Victory(n)) if i != n => continue,
+                Some(Shot::Result | Shot::Parting(_)) if i != 0 => continue,
                 _ => {}
             }
             if self.disappeared[i] {

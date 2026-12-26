@@ -289,7 +289,8 @@ impl Bank {
         let (seat, clip) = cut.clip(fight)?;
         let n = match cut.shot {
             super::Shot::Entrance(_) => fight.actors[seat].style.entrances.len(),
-            _ => fight.actors[seat].style.victories.len(),
+            super::Shot::Victory(_) => fight.actors[seat].style.victories.len(),
+            _ => return None,
         };
         Some((seat, clip.voice?, cut.take / n.max(1)))
     }

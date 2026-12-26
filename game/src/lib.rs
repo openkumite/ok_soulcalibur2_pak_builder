@@ -20,6 +20,7 @@ mod performance;
 mod practice;
 mod records;
 mod replay;
+mod result;
 pub mod roster;
 pub mod rules;
 mod scenery;
@@ -414,6 +415,9 @@ impl Play {
         self.waited = 0;
         self.voices = self.picks.map(|slot| voices::Bank::read(&self.root, slot));
         self.replay = Default::default();
+        if self.mode == Mode::TimeAttack && self.series.cleared == 0 {
+            self.series.rival = self.records.course(self.variant, self.series.stages);
+        }
         self.fight = Some(fight);
         self.scene = Some(scene);
         self.screen = Screen::Fight;
@@ -509,6 +513,10 @@ impl Play {
                 self.records.met(self.picks[seat], if result == 2 { 2 } else { usize::from(result != seat) });
             }
         }
+        if result == 0 {
+            self.series.beaten.push(self.picks[1]);
+            self.series.splits.push(self.series.elapsed);
+        }
         if let Some(list) = List::of(self.mode, self.variant).filter(|_| result == 0) {
             let wins = self.series.cleared + 1;
             let done = wins == self.series.stages && self.series.remaining(1) == 1;
@@ -516,6 +524,9 @@ impl Play {
                 let count = if list == List::Survival { wins } else { self.series.teams[0].len() as u32 };
                 let hero = self.series.teams[0].first().map_or(self.picks[0], |p| p.fighter);
                 self.new_record |= self.records.enter(list, hero, Run { ticks: self.series.elapsed, count, name: String::new() });
+                if self.mode == Mode::TimeAttack {
+                    self.records.finish(self.variant, &self.series.splits);
+                }
             }
         }
         keep("records", &self.records);
@@ -523,7 +534,8 @@ impl Play {
     /// What follows a run: Arcade's ending when it was won, the name of a new record (over the ending's pictures if
     /// there are any) and the ranking.
     fn close_run(&mut self, list: List, won: bool) {
-        let hero = self.series.teams[0].first().map_or(self.picks[0], |p| p.fighter);
+        let lead = self.series.teams[0].first().copied().unwrap_or_default();
+        let hero = lead.fighter;
         if self.new_record {
             let rank = self.ranking(list).iter().position(|r| r.0 == hero).unwrap_or(0);
             self.entry = Some(entry::Entry::new(list, hero, rank));
@@ -532,28 +544,34 @@ impl Play {
             self.cinema = cinema::Player::finale(&self.root, hero).ok();
         }
         self.cut = Some(Cut { shot: Shot::Naming, tick: 0, take: 0 });
+        if self.counted()
+            && let Err(e) = self.pose(lead)
+        {
+            kumite_sdk::log(&format!("result: {e:#}"));
+        }
     }
     /// What comes after such a scene.
-    fn after(&mut self, shot: Shot) {
-        let shot = match shot {
+    fn after(&mut self, cut: Cut) {
+        let shot = match cut.shot {
+            Shot::Result => {
+                self.cut = Some(Cut { shot: Shot::Parting(cut.tick), ..cut });
+                return;
+            }
             Shot::Naming if self.entry.is_some() => Shot::Naming,
             Shot::Naming if self.mode == Mode::Arcade && self.series.finished == Some(0) => Shot::End,
-            Shot::Naming | Shot::End => Shot::Ranking(List::of(self.mode, self.variant).map_or(0, |list| self.ranking(list).len())),
+            Shot::Naming | Shot::End | Shot::Parting(_) => Shot::Ranking(List::of(self.mode, self.variant).map_or(0, |list| self.ranking(list).len())),
             _ => return self.end_run(),
         };
         self.cut = Some(Cut { shot, tick: 0, take: 0 });
     }
-    /// After the ranking: the title screen, when the run was lost or was Arcade's.
+    /// After the ranking: the title screen.
     fn end_run(&mut self) {
-        let title = self.mode == Mode::Arcade || (self.series.finished != Some(0) && self.mode != Mode::Survival);
         self.leave();
-        if title {
-            self.screen = Screen::Title;
-        }
+        self.screen = Screen::Title;
     }
     /// Whether the name of a new record is being entered.
     fn naming(&self) -> bool {
-        self.entry.is_some() && self.cinema.as_ref().map_or(matches!(self.cut, Some(Cut { shot: Shot::Naming, .. })), |c| matches!(c.item, cinema::Item::Story(_)))
+        self.entry.is_some() && self.cinema.as_ref().map_or(matches!(self.cut, Some(Cut { shot: Shot::Naming | Shot::Result, .. })), |c| matches!(c.item, cinema::Item::Story(_)))
     }
     fn write_name(&mut self, pad: u16) {
         if !self.naming() {
@@ -760,9 +778,10 @@ impl Play {
                 } else if confirm && self.replay.skip() {
                     return false;
                 } else if let (Some(cut), Some(fight)) = (self.cut, &self.fight) {
-                    if matches!(cut.shot, Shot::Ranking(_) | Shot::End) {
-                        if confirm && cut.tick > 20 {
-                            self.after(cut.shot);
+                    if matches!(cut.shot, Shot::Ranking(_) | Shot::End | Shot::Result | Shot::Parting(_)) {
+                        let since = if let Shot::Parting(since) = cut.shot { since } else { 0 };
+                        if confirm && cut.tick > since + 20 {
+                            self.after(cut);
                         }
                     } else if matches!(cut.shot, Shot::Continue(_)) {
                         // The same match again.
@@ -931,6 +950,14 @@ impl Play {
                     Screen::Master if matches!(self.campaign.view, master::View::Name(_) | master::View::Sign(_)) => 1,
                     Screen::Title | Screen::Mode | Screen::Settings | Screen::Records => 1,
                     Screen::Master | Screen::Roster | Screen::Arena | Screen::Meeting => 2,
+                    // (a jingle, once)
+                    Screen::Fight if self.counted() => {
+                        if self.mode == Mode::TimeAttack {
+                            8
+                        } else {
+                            68
+                        }
+                    }
                     Screen::Fight => {
                         let destined = self.mode == Mode::Arcade && self.series.cleared == 6;
                         soundtrack::battle(STAGES[self.stage], destined.then(|| FIGHTER_IDS[self.picks[1]]), self.mode == Mode::WeaponMaster)
@@ -1039,8 +1066,8 @@ impl Play {
                 }
                 _ => {}
             }
-            if self.cut.is_none() && matches!(cut.shot, Shot::Naming | Shot::End | Shot::Ranking(_)) {
-                self.after(cut.shot);
+            if self.cut.is_none() && matches!(cut.shot, Shot::Naming | Shot::End | Shot::Ranking(_) | Shot::Result | Shot::Parting(_)) {
+                self.after(cut);
                 return Ok(());
             }
             if self.cut.is_none() && fight.match_over() {
@@ -1732,6 +1759,7 @@ mod mode_tests {
                 load(&mut g)?;
             }
         }
+        assert_eq!(g.records.course(0, 8)[7], 616);
         let mut g = game(Mode::Survival)?;
         g.choose(0, Key::Start);
         load(&mut g)?;
@@ -1748,6 +1776,18 @@ mod mode_tests {
         }
         result(&mut g, 1, LIFE);
         assert!(!g.choose(0, Key::Start));
+        // The result at Mitsurugi's castle, GAME OVER, the ranking and the title screen.
+        assert!(matches!(g.cut, Some(Cut { shot: Shot::Result, .. })) && g.naming());
+        assert_eq!((STAGES[g.stage], g.series.beaten.len()), (76, 4));
+        g.entry = None;
+        for next in [Shot::Parting(60), Shot::Ranking(24)] {
+            g.cut.as_mut().unwrap().tick += 60;
+            assert!(!g.choose(0, Key::Start));
+            assert_eq!(g.cut.unwrap().shot, next);
+        }
+        g.cut.as_mut().unwrap().tick = 60;
+        g.choose(0, Key::Start);
+        assert!(g.screen == Screen::Title && g.fight.is_none());
         let records = records::Records::load();
         assert_eq!(records.best(List::Standard, 0).map(|r| r.ticks), Some(616));
         assert_eq!(records.best(List::Survival, 0).map(|r| r.count), Some(4));

@@ -37,8 +37,8 @@ impl Background {
 pub fn decode(root: &Path, id: usize) -> Result<Track> {
     let data = kumite_fs::read(&root.join(format!("bgm/{id}.adx")))?;
     let mut pcm = audio::adx(&data)?;
-    let mut loop_at = Some(0);
-    // CRI ADX version 3 stores the loop as sample frames, before encoder padding.
+    // CRI ADX version 3 says whether it goes round, and where in sample frames, before encoder padding.
+    let mut loop_at = (data.get(18) != Some(&3)).then_some(0);
     if let Some(header) = data.get(..40)
         && header[18] == 3
         && header[24..28] == [0, 0, 0, 1]

@@ -354,7 +354,7 @@ impl<'a> Board<'a> {
         let Some(l) = self.art.letters() else {
             return self.text(face, across, [x, y], 1., C::WHITE, text);
         };
-        let step = f32::from(l.faces[face].cell[0]) - 1.;
+        let step = f32::from(l.faces[face].cell[0]);
         let left = x - text.len() as f32 * step * f32::from(across + 1) * 0.5;
         for (i, b) in text.bytes().enumerate() {
             self.cell(face, [left + i as f32 * step, y], 1., C::WHITE, b);
@@ -368,12 +368,8 @@ impl<'a> Board<'a> {
         };
         let Face { cell, glyphs } = &l.faces[face];
         let [w, h] = cell.map(f32::from);
-        for step in steps(&text) {
-            if let Step::Letter(b) = step
-                && let Some([u, v]) = glyphs[b as usize].at.map(|at| at.map(f32::from))
-            {
-                self.p.image(sheet.id(), self.rect([x, y, x + w * scale, y + h * scale]), part(font::SHEET_SIZE, [u, v, u + w, v + h]), color);
-            }
+        if let Some([u, v]) = glyphs[letter as usize].at.map(|at| at.map(f32::from)) {
+            self.p.image(sheet.id(), self.rect([x, y, x + w * scale, y + h * scale]), part(font::SHEET_SIZE, [u, v, u + w, v + h]), color);
         }
     }
     /// Leaning letters of the title around `x`.
