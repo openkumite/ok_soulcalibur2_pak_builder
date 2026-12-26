@@ -119,7 +119,6 @@ enum Screen {
     Mode,
     Settings,
     Records,
-    TeamSize,
     Master,
     Roster,
     Arena,
@@ -174,6 +173,10 @@ struct Play {
     tick: usize,
     series: Series,
     team_size: usize,
+    /// Character Select first asks for the size of the teams.
+    sizing: bool,
+    /// Its question whether to leave: the answer chosen.
+    asks: Option<usize>,
     new_record: bool,
     records: Records,
     announcer: voices::Announcer,
@@ -263,7 +266,7 @@ impl Play {
         let cpu_level = opt("--cpu-level").map(str::parse::<usize>).transpose()?;
         anyhow::ensure!(cpu_level.is_none_or(|level| (1..=10).contains(&level)), "--cpu-level expects 1 to 10");
         let team_size = opt("--team-size").map(str::parse::<usize>).transpose()?.unwrap_or(3);
-        anyhow::ensure!((2..=mode.max_team()).contains(&team_size), "invalid team size");
+        anyhow::ensure!((1..=mode.max_team()).contains(&team_size), "invalid team size");
         let mut game = Self {
             root: root.to_owned(),
             polished: opt("--look") != Some("original"),
@@ -302,6 +305,8 @@ impl Play {
             since: 0,
             tick: 0,
             team_size,
+            sizing: false,
+            asks: None,
             series: Series::default(),
             new_record: false,
             announcer: voices::Announcer::load(root),
@@ -461,6 +466,8 @@ impl Play {
             }
         }
         self.random = [false; 2];
+        self.sizing = self.mode.team();
+        self.asks = None;
         self.entered = self.tick;
         self.screen = Screen::Roster;
     }
@@ -470,11 +477,7 @@ impl Play {
         self.series = Series::default();
         self.default_second_outfit();
         self.team_size = self.team_size.min(self.mode.max_team());
-        if self.mode.team() {
-            self.screen = Screen::TeamSize;
-        } else {
-            self.roster();
-        }
+        self.roster();
     }
     // Selecting a mode in the menu can change the default even if
     // neither player moved their cursor. Keep explicit player choices.
@@ -500,19 +503,6 @@ impl Play {
             return;
         }
         self.ready[seat] = self.series.teams[seat].len() == self.team_size;
-        if !self.ready[seat] {
-            let cursor = roster::GRID.iter().position(|&id| id == pick.fighter).unwrap_or(0);
-            let next = roster::GRID
-                .iter()
-                .cycle()
-                .skip(cursor + 1)
-                .take(roster::GRID.len())
-                .copied()
-                .find(|&id| id != roster::RANDOM && self.available(id) && self.series.teams[seat].iter().all(|p| p.fighter != id));
-            if let Some(id) = next {
-                self.pick(seat, id);
-            }
-        }
     }
     fn update_record(&mut self) {
         let Some(fight) = &self.fight else {
@@ -595,13 +585,6 @@ impl Play {
 
         let confirm = matches!(key, Key::Start | Key::Button(0..=2));
         let back = matches!(key, Key::Back | Key::Button(3));
-        let advance = |i: usize, n: usize, vertical: usize| match key {
-            Key::Left => (i + n - 1) % n,
-            Key::Right => (i + 1) % n,
-            Key::Up => (i + n - vertical) % n,
-            Key::Down => (i + vertical) % n,
-            _ => i,
-        };
         let s = side.min(1);
         match self.screen {
             Screen::Title => {
@@ -613,19 +596,27 @@ impl Play {
             Screen::Settings => self.settings_key(key),
             Screen::Records => self.records_key(key),
             Screen::Master => return self.master_menu(key),
-            Screen::TeamSize => {
-                self.team_size = 2 + advance(self.team_size - 2, self.mode.max_team() - 1, 1);
-                if confirm {
-                    self.roster();
-                }
-                if back {
-                    self.screen = Screen::Mode;
-                }
-            }
             Screen::Roster => {
                 let (confirm, back) = (menu::confirms(key), menu::backs(key));
                 let seat = if self.mode.versus() { s } else { usize::from(self.ready[0]) };
-                if back {
+                if let Some(answer) = &mut self.asks {
+                    *answer = menu::moved(*answer, 2, key);
+                    if back || confirm {
+                        if confirm && *answer == 0 {
+                            self.screen = Screen::Mode;
+                            self.ready = [false; 2];
+                        }
+                        self.asks = None;
+                    }
+                } else if self.sizing {
+                    match key {
+                        Key::Left => self.team_size = (self.team_size - 1).max(1),
+                        Key::Right => self.team_size = (self.team_size + 1).min(self.mode.max_team()),
+                        _ if confirm => (self.sizing, self.entered) = (false, self.tick),
+                        _ if back => (self.asks, self.since) = (Some(1), self.tick),
+                        _ => {}
+                    }
+                } else if back {
                     if self.mode.team() {
                         if let Some(last) = self.series.teams[seat].pop() {
                             self.picks[seat] = last.fighter;
@@ -633,15 +624,14 @@ impl Play {
                             self.p2_outfit_selected |= seat == 1;
                             self.ready[seat] = false;
                         } else if self.series.teams[1 - seat].is_empty() {
-                            self.screen = Screen::TeamSize;
+                            self.sizing = true;
                         }
                     } else if self.ready[seat] {
                         self.ready[seat] = false
                     } else if self.ready[0] && !self.mode.versus() {
                         self.ready[0] = false
                     } else {
-                        self.screen = Screen::Mode;
-                        self.ready = [false; 2]
+                        (self.asks, self.since) = (Some(1), self.tick);
                     }
                 } else if !self.ready[seat] {
                     if key == Key::Button(0) {
@@ -780,7 +770,8 @@ impl Play {
         let chosen = self.screen != Screen::Roster;
         let (first, meeting) = (self.ready[0] || chosen, self.screen == Screen::Meeting && self.tick >= self.entered);
         for seat in 0..2 {
-            let shown = seat == 0 || meeting || self.mode.versus() || (first && !self.mode.single());
+            // (the places of a team stand in their fighters' stead)
+            let shown = (chosen || !self.mode.team()) && (seat == 0 || meeting || self.mode.versus() || (first && !self.mode.single()));
             let who = (shown && (chosen || !self.random[seat])).then_some((self.picks[seat], self.outfits[seat]));
             self.select.point(seat, who, self.ready[seat] || chosen, self.tick);
         }
@@ -906,7 +897,7 @@ impl Play {
             } else {
                 match self.screen {
                     Screen::Title | Screen::Mode | Screen::Settings | Screen::Records => 1,
-                    Screen::Master | Screen::TeamSize | Screen::Roster | Screen::Arena | Screen::Meeting => 2,
+                    Screen::Master | Screen::Roster | Screen::Arena | Screen::Meeting => 2,
                     Screen::Fight => {
                         let destined = self.mode == Mode::Arcade && self.series.cleared == 6;
                         soundtrack::battle(STAGES[self.stage], destined.then(|| FIGHTER_IDS[self.picks[1]]), self.mode == Mode::WeaponMaster)
@@ -1341,14 +1332,23 @@ mod mode_tests {
     #[ignore = "requires OK_SC2"]
     fn two_controllers_can_draft_and_replace_team_members() -> Result<()> {
         let mut g = game(Mode::VersusTeam)?;
-        assert!(g.screen == Screen::TeamSize);
+        assert!(g.screen == Screen::Roster && g.sizing);
         g.choose(0, Key::Left);
         assert_eq!(g.team_size, 2);
+        // Leaving is asked first, No being chosen.
+        g.choose(0, Key::Back);
+        g.choose(0, Key::Start);
+        assert!(g.screen == Screen::Roster && g.sizing && g.asks.is_none());
+        for key in [Key::Back, Key::Up, Key::Start] {
+            g.choose(0, key);
+        }
+        assert!(g.screen == Screen::Mode);
+        g.begin_mode();
         g.choose(0, Key::Start);
         g.choose(0, Key::Button(0));
         g.choose(0, Key::Start);
         g.choose(1, Key::Start);
-        g.choose(0, Key::Left);
+        // (nobody twice)
         g.choose(0, Key::Start);
         assert_eq!(g.series.teams[0].len(), 1);
         g.choose(1, Key::Back);
@@ -1357,6 +1357,8 @@ mod mode_tests {
         g.choose(0, Key::Right);
         g.choose(0, Key::Start);
         assert!(g.ready[0] && !g.ready[1]);
+        g.choose(1, Key::Left);
+        let second = g.picks[1];
         g.choose(1, Key::Start);
         assert!(g.screen == Screen::Arena && g.choose(0, Key::Start));
         assert_eq!(g.picks, [0, 2]);
@@ -1368,7 +1370,7 @@ mod mode_tests {
         result(&mut g, 0, 88);
         assert!(g.choose(0, Key::Start));
         load(&mut g)?;
-        assert_eq!(g.picks, [0, 14]);
+        assert_eq!(g.picks, [0, second]);
         assert_eq!(g.fight.as_ref().unwrap().actors[0].life, 88 + 104);
         result(&mut g, 0, 7);
         assert!(!g.choose(0, Key::Start));
@@ -1383,10 +1385,12 @@ mod mode_tests {
         g.unlock_all = false;
         g.team_size = 8;
         g.picks = [19, 18];
+        g.begin_mode();
         g.choose(0, Key::Start);
         assert_eq!(g.picks, [0, 2]);
         for i in 0..8 {
             for seat in 0..2 {
+                g.random[seat] = i > 0;
                 g.choose(seat, Key::Start);
                 assert!(roster::available(g.series.teams[seat][i].fighter, false));
             }

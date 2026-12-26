@@ -487,12 +487,12 @@ pub fn records(game: &mut Play, p: &Painter) -> Result<()> {
     Ok(())
 }
 
-/// The flames' color of a mode. The original's; VS Battle's and the teams' are guessed from their VS pictures.
+/// The flames' color of a mode. The original's; VS Battle's is guessed from its VS picture, VS Team Battle's from Team Battle's.
 pub(super) fn flames(mode: Mode) -> [u8; 3] {
     match mode {
         Mode::Survival => [0x83, 0x11, 0x86],
         Mode::TimeAttack => [0x33, 0x83, 0x08],
-        Mode::Team | Mode::VersusTeam => [0x86, 0x4c, 0x08],
+        Mode::Team | Mode::VersusTeam => [0x91, 0x34, 0x09],
         Mode::Versus => [0x86, 0x1a, 0x10],
         Mode::Practice => [0x8a, 0x86, 0x0c],
         _ => [0x0a, 0x6f, 0x92],
@@ -524,7 +524,7 @@ const QUESTION: usize = 73;
 const LOCKED: usize = 74;
 
 /// The flames and the coming shapes at the sides of the select screens.
-fn sides(b: &mut Board<'_>, lineup: &super::view::Lineup, tick: usize, color: [u8; 3], two: bool) -> Result<()> {
+fn sides(b: &mut Board<'_>, lineup: &super::view::Lineup, tick: usize, color: [u8; 3], names: usize) -> Result<()> {
     let [beyond, _] = b.beyond();
     let pulse = 0.94 + 0.06 * (tick as f32 * 0.05).sin();
     let [r, g, blue] = color.map(|v| (f32::from(v) * pulse) as u8);
@@ -558,7 +558,7 @@ fn sides(b: &mut Board<'_>, lineup: &super::view::Lineup, tick: usize, color: [u
             b.image(ROSTER, index, place, from, tone(0x80, 0x80, 0x80, (white * 128.) as u8))?;
         }
     }
-    for side in 0..if two { 2 } else { 1 } {
+    for side in 0..names {
         let (x, right) = if side == 0 { (-beyond, 264.) } else { (376., 640. + beyond) };
         b.fade([x, 370., right, 448.], false, flat(0x26, 0, 0x40, 0x80));
     }
@@ -577,21 +577,21 @@ fn names(b: &Board<'_>, names: &[String], picks: [usize; 2], random: [bool; 2], 
 pub fn select(game: &mut Play, p: &Painter) -> Result<()> {
     let tick = game.tick;
     // The opponent's side comes when the first fighter is chosen, or with its player.
-    let two = !game.mode.single() && (game.mode.versus() || game.ready[0]);
+    let two = !game.mode.single() && (game.mode.versus() || game.ready[0]) && !game.sizing;
     let team = game.mode.team();
     let color = flames(game.mode);
     let cell_of = |game: &Play, seat: usize| if game.random[seat] { RANDOM } else { game.picks[seat] };
     let cursors = [cell_of(game, 0), cell_of(game, 1)];
     let shown: Vec<bool> = GRID.iter().map(|&f| f == RANDOM || game.available(f)).collect();
     let mut b = Board::new(p, &mut game.art, &game.root);
-    sides(&mut b, &game.select, tick, color, two)?;
+    sides(&mut b, &game.select, tick, color, if game.sizing { 0 } else { 1 + usize::from(two) })?;
     b.image(ROSTER, 2, [152., 0., 488., 448.], [0., 0., 336., 448.], C::WHITE)?;
     b.image(ROSTER, 1, [0., 0., 16., 448.], [16., 0., 0., 448.], C::WHITE)?;
     b.image(ROSTER, 1, [624., 0., 640., 448.], [0., 0., 16., 448.], C::WHITE)?;
     head(&mut b, ROSTER, 3)?;
     for (cell, &fighter) in GRID.iter().enumerate() {
         let (c, r) = ((cell % 4) as f32, (cell / 4) as f32);
-        let seat = (0..2).rev().find(|&s| (s == 0 || two) && cursors[s] == fighter);
+        let seat = (0..2).rev().find(|&s| (s == 0 && !game.sizing || two) && cursors[s] == fighter);
         let grown = if seat.is_some() { 0. } else { 4.8 };
         let (x, y) = (192. + 64. * c, 50. + 62. * r);
         let (sx, sy) = (204.9 + 58.6 * c, 61.6 + 62. * r);
@@ -605,25 +605,30 @@ pub fn select(game: &mut Play, p: &Painter) -> Result<()> {
             tile(fighter, seat.map_or(0, |s| game.outfits[s]))
         };
         b.tile(index, at, C::WHITE)?;
+        if seat.is_some_and(|s| !game.sizing && game.series.teams[s].iter().any(|p| p.fighter == fighter)) {
+            b.tile(MASK, at, C::from_black_alpha(120))?;
+        }
         b.tile(FRAME, at, C::WHITE)?;
     }
     b.image(ROSTER, 14, [152., 0., 488., 64.], [0., 0., 336., 64.], C::WHITE)?;
-    for seat in (0..if two { 2 } else { 1 }).rev() {
+    for seat in (0..if game.sizing { 0 } else { 1 + usize::from(two) }).rev() {
         let Some(cell) = GRID.iter().position(|&f| f == cursors[seat]) else { continue };
         let (x, y) = (176. + 64. * (cell % 4) as f32, 36. + 62. * (cell / 4) as f32);
         let glow = if game.ready[seat] { 0x80 } else { (0x70 as f32 + 0x10 as f32 * (tick as f32 * 0.15).sin()) as u8 };
         let index = [5, if game.mode.versus() { 9 } else { 18 }][seat];
         b.image(ROSTER, index, [x, y, x + 96., y + 80.], [0., 0., 96., 80.], tone(glow, glow, glow, 0x80))?;
     }
-    b.text(MIDDLE, 0, [320., 25.], 1., C::WHITE, if team { "TEAM SELECT" } else { "CHARACTER SELECT" });
+    b.text(MIDDLE, 0, [320., 25.], 1., C::WHITE, "CHARACTER SELECT");
     let right = two && !game.mode.versus();
-    if !game.ready[usize::from(right)] {
+    if !game.ready[usize::from(right)] && !game.sizing {
         let x = if right { 408. } else { 0. };
         b.button(0, [27.5 + x, 4.5]);
         b.text(SMALL, -1, [49. + x, 6.], 1., C::WHITE, "CHANGE COSTUME");
     }
-    names(&b, &game.names, game.picks, game.random, two);
-    if !two {
+    if !game.sizing {
+        names(&b, &game.names, game.picks, game.random, two);
+    }
+    if !two && !game.mode.versus() {
         let extra = match game.mode {
             Mode::TimeAttack => ["Standard", "Alternative", "Extreme"][game.variant].to_owned(),
             _ => String::new(),
@@ -644,19 +649,55 @@ pub fn select(game: &mut Play, p: &Painter) -> Result<()> {
         }
     }
     if team {
-        for seat in 0..if two { 2 } else { 1 } {
-            let members = &game.series.teams[seat];
-            for i in 0..game.team_size {
-                let (x, y) = if seat == 0 { (22. + 40. * (i % 4) as f32, 300. + 40. * (i / 4) as f32) } else { (458. + 40. * (i % 4) as f32, 300. + 40. * (i / 4) as f32) };
-                let at = [x, y, x + 38., y + 38.];
-                b.tile(members.get(i).map_or(LOCKED, |m| tile(m.fighter, m.outfit)), at, C::WHITE)?;
-                b.tile(FRAME, at, C::WHITE)?;
+        for seat in 0..if two || game.mode.versus() { 2 } else { 1 } {
+            // (the one the cursor is on comes next)
+            let next = (!game.sizing && !game.ready[seat] && !game.random[seat]).then_some((game.picks[seat], game.outfits[seat]));
+            let team: Vec<usize> = game.series.teams[seat].iter().map(|m| (m.fighter, m.outfit)).chain(next).map(|(f, o)| tile(f, o)).collect();
+            slots(&mut b, seat, [game.mode.max_team(), game.team_size], &team, tick)?;
+        }
+    }
+    if game.sizing {
+        b.image(ROSTER, 11, [0., 344., 296., 416.], [0., 0., 296., 72.], C::WHITE)?;
+        b.text(SMALL, -1, [67., 383.], 1., C::WHITE, "Team size.");
+        b.text(MIDDLE, -1, [195., 383.], 1., tone(0x80, 0x80, 0, 0x80), &game.team_size.to_string());
+        let pulse = (80. + 48. * (tick as f32 * 0.1).cos()) as u8;
+        for (x, arrow, more) in [(182., "\u{3}", game.team_size > 1), (227., "\u{1}", game.team_size < game.mode.max_team())] {
+            if more {
+                b.text(MIDDLE, 0, [x, 383.], 1., tone(0, pulse, pulse, 0x80), arrow);
             }
         }
-    } else if game.settings.help && tick.saturating_sub(game.entered) < 180 {
-        let (color, text) = if right { (C::WHITE, "Select opponent.") } else { (tone(0x80, 0x80, 0, 0x80), "Select character.") };
+    }
+    if game.settings.help && tick.saturating_sub(game.entered) < 180 {
+        let yellow = tone(0x80, 0x80, 0, 0x80);
+        let (color, x, text) = match (game.sizing, right) {
+            (true, _) => (yellow, 24., "Select team size."),
+            (_, true) => (C::WHITE, 21.5, "Select opponent."),
+            _ => (yellow, 21.5, "Select character."),
+        };
         b.window([9., 161., 191., 215.]);
-        b.text(SMALL, -1, [21.5, 179.], 1., color, text);
+        b.text(SMALL, -1, [x, 179.], 1., color, text);
+    }
+    if let Some(answer) = game.asks {
+        super::pause::ask(&mut b, "Return to the Mode\nSelect Screen?", answer, tick.wrapping_sub(game.since) as f32);
+        super::pause::tell(&mut b, if answer == 0 { "Return to the Mode Select Screen." } else { "Close this menu." });
+    }
+    Ok(())
+}
+
+/// The places of a team, `size` of `most`: numbered, or with their fighters' portraits.
+fn slots(b: &mut Board<'_>, seat: usize, [most, size]: [usize; 2], team: &[usize], tick: usize) -> Result<()> {
+    let at = |i: usize| ([28., 476.][seat] + 72. * (i % 2) as f32, 78. + 72. * (i / 2) as f32);
+    let glow = (0x7b as f32 + 4. * (tick as f32 * 0.1).sin()) as u8;
+    for (x, y) in (0..most).map(at) {
+        b.light(ROSTER, 4, [x - 32., y - 32., x + 96., y + 96.], [0., 0., 128., 128.], tone(glow, glow, glow, 0x80))?;
+    }
+    for i in 0..size {
+        let (x, y) = at(i);
+        b.image(ROSTER, 0, [x, y, x + 64., y + 64.], [0., 0., 64., 64.], C::WHITE)?;
+        match team.get(i) {
+            Some(&portrait) => b.tile(portrait, [x + 6., y + 6., x + 58., y + 58.], C::WHITE)?,
+            None => b.text(MIDDLE, 0, [x + 32., y + 21.], 1., C::WHITE, &(i + 1).to_string()),
+        }
     }
     Ok(())
 }
@@ -696,7 +737,7 @@ const ROLL: usize = 8;
 pub fn arenas(game: &mut Play, p: &Painter) -> Result<()> {
     let tick = game.tick;
     let mut b = Board::new(p, &mut game.art, &game.root);
-    sides(&mut b, &game.select, tick, flames(game.mode), true)?;
+    sides(&mut b, &game.select, tick, flames(game.mode), 2)?;
     b.image(ROSTER, 2, [152., 0., 488., 448.], [0., 0., 336., 448.], C::WHITE)?;
     b.image(ROSTER, 1, [0., 0., 16., 448.], [16., 0., 0., 448.], C::WHITE)?;
     b.image(ROSTER, 1, [624., 0., 640., 448.], [0., 0., 16., 448.], C::WHITE)?;
