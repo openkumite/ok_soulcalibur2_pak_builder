@@ -3,7 +3,10 @@ use super::super::{board::decode, gpu::SdkMesh, menu};
 use super::*;
 use crate::rules::data::{Animation, Frame, Style};
 use ok_soulcalibur2_converter::model::Model;
-use std::{collections::btree_map::Entry, f32::consts::FRAC_PI_2};
+use std::{
+    collections::{btree_map::Entry, BTreeMap},
+    f32::consts::FRAC_PI_2,
+};
 
 struct Stand {
     actor: Actor,
