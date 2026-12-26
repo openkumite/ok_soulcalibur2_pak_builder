@@ -413,20 +413,21 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
     }
     {
         p.rect_filled(screen, 0., INK);
-        let background = match game.screen {
-            Screen::Title => 12,
-            _ => 20,
-        };
-        let image = game.art.image(&game.root, background)?;
-        let area = if game.screen == Screen::Title { rect(640., 360., 960., 720.) } else { screen };
-        p.image(image, area, uv, C::WHITE);
+        if game.screen == Screen::Title {
+            p.rect_filled(screen, 0., C::BLACK);
+            let image = game.art.image(&game.root, 12)?;
+            let b = Board::new(p, &mut game.art, &game.root);
+            p.image(image, b.rect([0., 0., 640., 448.]), uv, C::WHITE);
+            b.namco();
+            if blinks(game.tick) {
+                b.spaced(SMALL, 0, [320., 280.], "PRESS START");
+            }
+            return Ok(());
+        }
+        let image = game.art.image(&game.root, 20)?;
+        p.image(image, screen, uv, C::WHITE);
     }
     match game.screen {
-        Screen::Title => {
-            if game.tick % 90 < 74 {
-                label(640., 475., 32., "PRESS START", GOLD)
-            }
-        }
         Screen::Master => {
             use crate::rules::master::{chapter, number, offer, PLACES};
             let c = &game.campaign;
@@ -524,7 +525,7 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
             }
             label(640., 580., 20., &c.message, GOLD);
         }
-        Screen::Mode | Screen::Settings | Screen::Records | Screen::Roster | Screen::Arena | Screen::Meeting | Screen::Fight => {}
+        Screen::Title | Screen::Mode | Screen::Settings | Screen::Records | Screen::Roster | Screen::Arena | Screen::Meeting | Screen::Fight => {}
     }
     Ok(())
 }

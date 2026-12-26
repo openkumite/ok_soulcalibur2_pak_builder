@@ -30,6 +30,7 @@ pub fn flat(r: u8, g: u8, b: u8, a: u8) -> C {
 pub const WHITE: usize = 0;
 pub const RED: usize = 2;
 pub const SLATE: usize = 8;
+const CRIMSON: usize = 9;
 pub const ROSE: usize = 10;
 pub const GOLDEN: usize = 14;
 pub const ORANGE: usize = 15;
@@ -298,6 +299,15 @@ impl<'a> Board<'a> {
     pub fn mark(&self, [u, v]: [f32; 2], [x, y]: [f32; 2], color: C) {
         if let Some(sheet) = self.art.letters().and_then(|l| l.ink(WHITE)) {
             self.p.image(sheet.id(), self.rect([x, y, x + 39., y + 21.]), part(font::SHEET_SIZE, [u, v, u + 38., v + 20.]), color);
+        }
+    }
+    /// Namco's sign, six letters of the sheet.
+    pub fn namco(&self) {
+        if let Some(sheet) = self.art.letters().and_then(|l| l.ink(CRIMSON)) {
+            for (i, [x, y]) in [[237.5, 392.], [268.5, 392.], [306.5, 392.], [343.5, 392.], [374.5, 392.], [397.5, 390.]].into_iter().enumerate() {
+                let u = 11.5 + 44. * i as f32;
+                self.p.image(sheet.id(), self.rect([x, y, x + 43., y + 25.]), part(font::SHEET_SIZE, [u, 669.5, u + 43., 694.5]), C::WHITE);
+            }
         }
     }
     /// What `draw` draws, further to the right.
