@@ -314,7 +314,7 @@ impl Actor {
             state.speed = ONE;
         }
         let phase = state.phase;
-        state.phase += state.clock(row);
+        state.phase += (state.clock(row) as f32 * self.arms.pace(self.charge.left())) as i32;
         state.steer(row, pace.angle, self.frame);
         // Samples contain the travel of the first frame too. Starting
         // every row at sample(1)-sample(0) loses the lead foot's motion.

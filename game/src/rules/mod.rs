@@ -1,4 +1,5 @@
 //! Local Soulcalibur II simulation driven by PS2 motions and command records.
+mod arms;
 mod charge;
 mod checksum;
 mod collision;
@@ -31,7 +32,7 @@ use std::{path::Path, sync::Arc};
 pub const STAGES: &[usize] = &[
     246, 20, 34, 48, 62, 76, 90, 104, 118, 132, 146, 160, 174, 181, 194, 201, 214, 221, 228, 235, 253, 260, 267, 274, 281, 288, 295, 302, 309, 316, 328, 335, 342, 349, 356, 363, 370, 377, 384, 398, 0,
 ];
-pub const LIFE: i32 = 200;
+pub const LIFE: i32 = 240;
 /// The ticks "BATTLE" and "FIGHT!!" take before anybody can move, and those a round's result is shown.
 pub const CALL: usize = 122;
 pub const HOLD: usize = 180;
@@ -111,6 +112,9 @@ pub struct Actor {
     queue: Option<BufferedAttack>,
     charge: charge::Charge,
     charge_broken: bool,
+    arms: arms::Arms,
+    /// The life a weapon has given or taken, in sixtieths.
+    owed: i32,
 }
 impl Actor {
     pub fn world(&self) -> Mat4 {
@@ -152,6 +156,8 @@ impl Actor {
             queue: None,
             charge: Default::default(),
             charge_broken: false,
+            arms: arms::Arms::load(root, slot, weapon)?,
+            owed: 0,
         })
     }
     fn advance_style(&mut self) {
@@ -662,6 +668,7 @@ impl Fight {
             p.elevation = self.arena.height(p.position).unwrap_or(0.);
             p.yaw = if i == 0 { 1. } else { -1. } * std::f32::consts::FRAC_PI_2;
             p.life = self.life;
+            p.owed = 0;
             p.fall_distance = 0.;
             p.action = Action::Idle;
             p.frame = 0;
@@ -843,7 +850,7 @@ impl Fight {
                     continue;
                 }
                 let Some((guard, deflected)) = defense(defender.action, defender.frame, hit.level) else { continue };
-                let guard = guard && !(hit.breaks_guard && p.charge.level == 3);
+                let guard = guard && !(hit.breaks_guard && p.charge.level >= p.arms.mark);
                 let drilled = self.training && i == 0;
                 let guard = guard && !(drilled && self.open);
                 // At the first active frame a falling target may already
@@ -852,17 +859,22 @@ impl Fight {
                 let first_air_sample = p.frame == hit.start && defender.airborne();
                 let prev = if active_next[i] && p.frame > 0 && !first_air_sample { [last[i].as_ref(), last[1 - i].as_ref()] } else { [None, None] };
                 let Some(point) = collision::contact(p, defender, hit.mask, prev) else { continue };
-                let (percent, counter) = p.charge.blow().map_or((100, None), |(percent, counter)| (percent, Some(counter)));
+                let forced = drilled && self.counter && defender.action != Action::Hurt && !defender.downed();
+                let countered = forced || defender.counterable() || defender.aura().is_some() || p.arms.counters(&defender.arms);
+                let (factor, counter) = match p.charge.blow() {
+                    Some((factor, counter)) => (p.arms.charged(factor, p.charge.left()), counter || forced),
+                    None => (if countered { arms::COUNTER } else { 1. }, countered),
+                };
                 contacts[i] = Some((
                     hit.blow,
-                    counter.unwrap_or(defender.counterable() || defender.aura().is_some()) || drilled && self.counter && defender.action != Action::Hurt && !defender.downed(),
+                    counter,
                     Impact {
                         contact: Some(point),
                         pose: defender.pose(),
                         world: defender.world(),
                         toward_attacker: if i == 0 { -direction } else { direction },
                         level: hit.level,
-                        damage: (hit.damage * percent + 50) / 100,
+                        damage: p.against(defender, hit.damage as f32 * factor),
                         guarded: guard,
                         deflected,
                         age: 0,
@@ -887,7 +899,9 @@ impl Fight {
             hit.damage = damage;
             let guard = hit.guarded;
             self.actors[i].landed = true;
-            self.actors[i].charge = Default::default();
+            if !self.actors[i].arms.keeps_charge() {
+                self.actors[i].charge = Default::default();
+            }
             if hit.deflected {
                 let repel = self.actors[1 - i].action == Action::Repel;
                 let attacker = &mut self.actors[i];
@@ -914,7 +928,12 @@ impl Fight {
                     self.combo_damage = if defender.action == Action::Hurt { self.combo_damage.saturating_add(damage) } else { damage };
                 }
                 defender.life = (defender.life - damage).max(0);
+                self.share(i, damage);
+            } else {
+                let passes = self.actors[i].through(&self.actors[1 - i], damage);
+                self.actors[1 - i].life = (self.actors[1 - i].life - passes).max(0);
             }
+            let defender = &mut self.actors[1 - i];
             if capture.is_none() || defender.life == 0 {
                 defender.receive(blow, away, -hit.toward_attacker, guard, counter);
                 defender.carry_damage(remainder);
@@ -949,6 +968,7 @@ impl Fight {
         }
     }
     fn finish_tick(&mut self) {
+        self.wear();
         if self.training && self.pair.is_none() {
             for actor in &mut self.actors {
                 if actor.life == 0 {

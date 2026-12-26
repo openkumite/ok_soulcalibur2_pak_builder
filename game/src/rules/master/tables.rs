@@ -89,7 +89,7 @@ fn half(row: &[u8], offset: usize) -> usize {
     u16::from_le_bytes([row[offset], row[offset + 1]]) as usize
 }
 fn life(units: usize) -> i32 {
-    (units as i32 * LIFE + 120) / 240
+    units as i32
 }
 struct Table<'a> {
     directory: &'a [u8],

@@ -259,8 +259,8 @@ impl Actor {
         }
         let percent = if guarded {
             100
-        } else if !self.airborne() && !self.downed() && matches!(direction(self.yaw, away), 1 | 2) {
-            105
+        } else if !self.airborne() && !self.downed() && direction(self.yaw, away) != 0 {
+            [105, 105, 110][direction(self.yaw, away) - 1]
         } else if self.action == Action::Hurt && self.downed() && matches!(self.response.row, Some(270 | 272 | 274 | 276)) {
             70
         } else {

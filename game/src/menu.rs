@@ -899,15 +899,15 @@ mod tests {
     #[test]
     fn settings_reach_the_rules() {
         let mut s = Settings::default();
-        assert_eq!(s.rules(Mode::Arcade, 0), (2, 200, 3000));
+        assert_eq!(s.rules(Mode::Arcade, 0), (2, 240, 3000));
         assert_eq!(s.rules(Mode::TimeAttack, 2).0, 1);
         assert_eq!(s.level(Mode::TimeAttack, 1), 2);
         s.rounds = [4, 0];
         s.life = 0;
         s.time[1] = TIMES.len() - 1;
-        assert_eq!(s.rules(Mode::Arcade, 0), (5, 180, 3000));
-        assert_eq!(s.rules(Mode::Versus, 0), (1, 200, usize::MAX));
-        assert_eq!(s.rules(Mode::Survival, 0), (1, 200, 3000));
+        assert_eq!(s.rules(Mode::Arcade, 0), (5, 216, 3000));
+        assert_eq!(s.rules(Mode::Versus, 0), (1, 240, usize::MAX));
+        assert_eq!(s.rules(Mode::Survival, 0), (1, 240, 3000));
     }
     #[test]
     fn each_costume_has_its_tile_or_the_first() {
