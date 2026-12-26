@@ -1,8 +1,10 @@
-//! Positions for the fifteen starting fighters follow US character
-//! select. OpenKumite fills the other nine spaces when Unlock All is on.
+//! Positions for the fifteen starting fighters and "?" follow US character
+//! select. OpenKumite fills the other eight spaces when Unlock All is on.
 use kumite_sdk::Key;
 
-pub(super) const GRID: [usize; 24] = [0, 23, 16, 2, 14, 15, 17, 13, 7, 8, 3, 1, 12, 10, 6, 5, 9, 11, 4, 18, 20, 21, 22, 19];
+pub(super) const GRID: [usize; 24] = [0, 23, 16, 2, 14, 15, 17, 13, 7, 8, 3, 1, 12, 10, 6, 5, 9, 11, 4, 18, 20, RANDOM, 21, 22];
+/// The "?" of the grid: any fighter.
+pub(super) const RANDOM: usize = 24;
 pub fn available(fighter: usize, all: bool) -> bool {
     all || matches!(fighter, 0 | 2..=4 | 6..=8 | 10..=11 | 13..=17 | 23)
 }
@@ -17,7 +19,7 @@ pub(super) fn navigate(fighter: usize, key: Key, allowed: impl Fn(usize) -> bool
             Key::Right => cell / 4 * 4 + (cell + 1) % 4,
             _ => return fighter,
         };
-        if allowed(GRID[cell]) {
+        if GRID[cell] == RANDOM || allowed(GRID[cell]) {
             return GRID[cell];
         }
     }
@@ -35,17 +37,18 @@ mod tests {
             while i < found.len() {
                 for key in [Key::Left, Key::Right, Key::Up, Key::Down] {
                     let next = navigate(found[i], key, |n| available(n, all));
-                    assert!(available(next, all));
+                    assert!(next == RANDOM || available(next, all));
                     if !found.contains(&next) {
                         found.push(next);
                     }
                 }
                 i += 1;
             }
-            assert_eq!(found.len(), if all { 24 } else { 15 });
+            assert_eq!(found.len(), if all { 24 } else { 16 });
         }
         assert_eq!(navigate(0, Key::Right, |n| available(n, false)), 23);
         assert_eq!(navigate(0, Key::Down, |n| available(n, false)), 14);
         assert_eq!(navigate(0, Key::Up, |n| available(n, false)), 7);
+        assert_eq!(navigate(23, Key::Up, |n| available(n, false)), RANDOM);
     }
 }

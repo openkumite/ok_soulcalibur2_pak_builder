@@ -95,7 +95,7 @@ pub struct Actor {
     /// Recent blade or kicking foot poses, in simulation ticks rather than rendered frames.
     pub swing: std::collections::VecDeque<[Vec3; 2]>,
     prev: Option<Frame>,
-    paired: Option<Frame>,
+    pub paired: Option<Frame>,
     landed: bool,
     response: reaction::ResponseState,
     travel: movement::Travel,
@@ -109,7 +109,7 @@ impl Actor {
         Mat4::from_rotation_translation(Quat::from_rotation_y(self.yaw), self.position + Vec3::Y * (self.elevation + self.style.rest_lift - self.fall_distance))
     }
 
-    fn new(root: &Path, slot: usize, seed: usize, weapon: usize) -> Result<Self> {
+    pub fn new(root: &Path, slot: usize, seed: usize, weapon: usize) -> Result<Self> {
         // Neither mimic owns a standard attack bank. Cycle matching weapons
         // and commands together. The original random selection is unresolved.
         let mut other_styles = std::collections::VecDeque::new();
@@ -514,6 +514,10 @@ pub struct Fight {
     pub result: Option<usize>,
     pub wins: [u8; 2],
     pub target_wins: u8,
+    /// A full gauge.
+    pub life: i32,
+    /// The ticks of a round.
+    pub limit: usize,
     pub round: u8,
     pub training: bool,
     pub mission: Option<master::Challenge>,
@@ -554,6 +558,8 @@ impl Fight {
             result: None,
             wins: [0; 2],
             target_wins: 2,
+            life: LIFE,
+            limit: LIMIT,
             round: 1,
             training: false,
             mission: None,
@@ -613,7 +619,7 @@ impl Fight {
             p.position = Vec3::X * if i == 0 { -spacing } else { spacing };
             p.elevation = self.arena.height(p.position).unwrap_or(0.);
             p.yaw = if i == 0 { 1. } else { -1. } * std::f32::consts::FRAC_PI_2;
-            p.life = LIFE;
+            p.life = self.life;
             p.fall_distance = 0.;
             p.action = Action::Idle;
             p.frame = 0;
@@ -643,7 +649,7 @@ impl Fight {
         Ok(())
     }
     pub fn time_limit(&self) -> usize {
-        self.mission.as_ref().map_or(LIMIT, |rule| rule.limit)
+        self.mission.as_ref().map_or(self.limit, |rule| rule.limit)
     }
     pub fn step(&mut self, input: [Pad; 2]) {
         // Tick through hit stop and the post-KO hold. Pause skips step entirely.

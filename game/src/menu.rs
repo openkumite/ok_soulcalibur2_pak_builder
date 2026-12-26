@@ -1,0 +1,706 @@
+//! Mode Select, its settings and Character Select as the original lays them out (`docs/soulcalibur2.md`).
+use super::{
+    board::{flat, tone, Board, MIDDLE, SMALL},
+    cinema,
+    roster::{self, GRID, RANDOM},
+    Mode, Play, Screen,
+};
+use anyhow::Result;
+use kumite_sdk::{
+    ui::{Color32 as C, Painter},
+    Key,
+};
+use serde::{Deserialize, Serialize};
+
+const MENU: usize = 8;
+const ROSTER: usize = 10;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Page {
+    Original,
+    TimeAttack,
+    WeaponMaster,
+    Museum,
+    Demo,
+    Options,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Go {
+    Open(Page),
+    Play(Mode, usize),
+    Movie(usize),
+    Settings,
+    Records,
+}
+type Item = (&'static str, &'static str, Go);
+const LEFT: [Item; 3] = [
+    ("Original", "Play various modes.", Go::Open(Page::Original)),
+    ("Weapon Master", "Travel the lands collecting weapons.\n(1-Player)", Go::Open(Page::WeaponMaster)),
+    ("Options", "Change various settings.", Go::Open(Page::Options)),
+];
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Self::TimeAttack => "Time Attack",
+            Self::Museum => "Museum",
+            Self::Demo => "Demo Theater",
+            _ => "",
+        }
+    }
+    fn items(self) -> &'static [Item] {
+        match self {
+            Self::Original => &[
+                ("Arcade", "Normal Arcade Mode. (1-Player)", Go::Play(Mode::Arcade, 0)),
+                ("VS Battle", "Battle other players. (2-Players)", Go::Play(Mode::Versus, 0)),
+                ("Time Attack", "Aim for the fastest clear time. (1-Player)", Go::Open(Page::TimeAttack)),
+                ("Survival", "Play through 50 stages of 1 round\nbattles. (1-Player)", Go::Play(Mode::Survival, 0)),
+                ("Team Battle", "Battle using a team of characters. (1-Player)", Go::Play(Mode::Team, 0)),
+                ("VS Team Battle", "Battle using a team of characters. (2-Players)", Go::Play(Mode::VersusTeam, 0)),
+                ("Practice", "Practice SOULCALIBUR \x02", Go::Play(Mode::Practice, 0)),
+            ],
+            Self::TimeAttack => &[
+                ("Standard", "8-stages, best 2 out of 3 rounds.\n(Difficulty: Normal)", Go::Play(Mode::TimeAttack, 0)),
+                ("Alternative", "8-stages, best 2 out of 3 rounds.\n(Difficulty: Hard)", Go::Play(Mode::TimeAttack, 1)),
+                ("Extreme", "16-stages, 1 round battles.\n(Difficulty: Very Hard)", Go::Play(Mode::TimeAttack, 2)),
+            ],
+            Self::WeaponMaster => {
+                &[("Continue", "Continue Weapon Master from where you\nleft off.", Go::Play(Mode::WeaponMaster, 0)), ("Museum", "View a variety of acquired items.", Go::Open(Page::Museum))]
+            }
+            Self::Museum => &[("Battle Theater", "Watch two CPU opponents.", Go::Play(Mode::Watch, 0)), ("Demo Theater", "View the opening movies.", Go::Open(Page::Demo))],
+            Self::Demo => &[("Opening (Home Ver.)", "", Go::Movie(0)), ("Opening (Arcade Ver.)", "", Go::Movie(1))],
+            Self::Options => &[("Game Settings", "Change game settings.", Go::Settings), ("Records", "View game records.", Go::Records)],
+        }
+    }
+}
+
+/// Which of the lists on the right are open, and the choice in each; none: the left list is chosen from.
+#[derive(Default)]
+pub struct Menu {
+    left: usize,
+    open: Vec<(Page, usize)>,
+    since: usize,
+}
+impl Menu {
+    /// The menu with this mode chosen.
+    pub fn at(mode: Mode, variant: usize) -> Self {
+        let wanted = Go::Play(mode, variant);
+        let find = |page: Page| page.items().iter().position(|i| i.2 == wanted).map(|i| (page, i));
+        let (left, open) = if let Some(at) = find(Page::TimeAttack) {
+            (0, vec![(Page::Original, 2), at])
+        } else if let Some(at) = find(Page::Museum) {
+            (1, vec![(Page::WeaponMaster, 1), at])
+        } else if let Some(at) = find(Page::WeaponMaster) {
+            (1, vec![at])
+        } else {
+            (0, find(Page::Original).into_iter().collect())
+        };
+        Self { left, open, since: 0 }
+    }
+    fn chosen(&self) -> &'static Item {
+        self.open.last().map_or(&LEFT[self.left], |&(page, i)| &page.items()[i])
+    }
+}
+
+/// Game Settings, by the place in each row's values.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
+pub struct Settings {
+    difficulty: usize,
+    rounds: [usize; 2],
+    life: usize,
+    time: [usize; 2],
+    pub stages: bool,
+    pub help: bool,
+    pub subtitle: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            difficulty: 1,
+            rounds: [1; 2],
+            life: LIVES.iter().position(|&l| l == 100).unwrap_or(0),
+            time: [TIMES.iter().position(|&t| t == 50).unwrap_or(0); 2],
+            stages: true,
+            help: true,
+            subtitle: true,
+        }
+    }
+}
+const LEVELS: [(&str, &str); 6] = [
+    ("EASY", "EASY: For novice players."),
+    ("NORMAL", "NORMAL: For intermediate players."),
+    ("HARD", "HARD: For advanced intermediate players."),
+    ("VERY HARD", "VERY HARD: For advanced players."),
+    ("ULTRA HARD", "ULTRA HARD: For expert players."),
+    ("EXTREMELY HARD", "EXTREMELY HARD: For master players."),
+];
+const ROUNDS: usize = 5;
+const LIVES: [i32; 5] = [90, 100, 110, 120, 130];
+/// In seconds; 0: no limit.
+const TIMES: [usize; 8] = [30, 35, 40, 45, 50, 55, 60, 0];
+const ROWS: [&str; 11] = [
+    "DIFFICULTY LEVEL",
+    "FIGHT COUNT <1P GAME>",
+    "FIGHT COUNT <VS GAME>",
+    "LIFE GAUGE <1P GAME>",
+    "ROUND TIME <1P GAME>",
+    "ROUND TIME <VS GAME>",
+    "STAGE SELECTION",
+    "HELP MESSAGES",
+    "SUBTITLE",
+    "DEFAULT SETTINGS",
+    "EXIT",
+];
+impl Settings {
+    pub fn load() -> Self {
+        let mut s: Self = super::saved("settings");
+        s.difficulty = s.difficulty.min(LEVELS.len() - 1);
+        s.life = s.life.min(LIVES.len() - 1);
+        s.rounds = s.rounds.map(|r| r.min(ROUNDS - 1));
+        s.time = s.time.map(|t| t.min(TIMES.len() - 1));
+        s
+    }
+    /// How hard the CPU plays, 0 to 5; Time Attack's kinds have their own.
+    pub fn level(&self, mode: Mode, variant: usize) -> usize {
+        if mode == Mode::TimeAttack {
+            1 + variant
+        } else {
+            self.difficulty
+        }
+    }
+    /// The wins, the life of the gauges and the ticks of a round.
+    pub fn rules(&self, mode: Mode, variant: usize) -> (u8, i32, usize) {
+        let two = usize::from(!mode.single());
+        let wins = match mode {
+            _ if mode.one_round() => 1,
+            Mode::TimeAttack => [2, 2, 1][variant.min(2)],
+            _ => self.rounds[two] as u8 + 1,
+        };
+        let set = Self::changes(3, mode);
+        let life = if set { crate::rules::LIFE * LIVES[self.life] / 100 } else { crate::rules::LIFE };
+        (
+            wins,
+            life,
+            match if set || mode.versus() { TIMES[self.time[two]] } else { 50 } {
+                0 => usize::MAX,
+                t => t * 60,
+            },
+        )
+    }
+    fn turn(&mut self, row: usize, on: bool) {
+        let step = |v: &mut usize, n: usize| *v = if on { (*v + 1).min(n - 1) } else { v.saturating_sub(1) };
+        match row {
+            0 => step(&mut self.difficulty, LEVELS.len()),
+            1 | 2 => step(&mut self.rounds[row - 1], ROUNDS),
+            3 => step(&mut self.life, LIVES.len()),
+            4 | 5 => step(&mut self.time[row - 4], TIMES.len()),
+            6 => self.stages = !self.stages,
+            7 => self.help = !self.help,
+            8 => self.subtitle = !self.subtitle,
+            _ => {}
+        }
+    }
+    fn value(&self, row: usize) -> String {
+        let switch = |on: bool| if on { "ON" } else { "OFF" }.to_owned();
+        match row {
+            0 => LEVELS[self.difficulty].0.into(),
+            1 | 2 => (self.rounds[row - 1] + 1).to_string(),
+            3 => format!("{}%", LIVES[self.life]),
+            4 | 5 => match TIMES[self.time[row - 4]] {
+                0 => "\x04".into(),
+                t => t.to_string(),
+            },
+            6 => switch(self.stages),
+            7 => switch(self.help),
+            8 => switch(self.subtitle),
+            _ => String::new(),
+        }
+    }
+    fn help(&self, row: usize) -> [&'static str; 2] {
+        let pick = |on: bool, off: &'static str, yes: &'static str| if on { yes } else { off };
+        match row {
+            0 => ["Select game difficulty.", LEVELS[self.difficulty].1],
+            1 => ["Select number of rounds. (1-Player)", ""],
+            2 => ["Select number of rounds. (2-Players)", ""],
+            3 => ["Select health amount. (1-Player)", ""],
+            4 => ["Select round time. (1-Player)", ""],
+            5 => ["Select round time. (2-Players)", ""],
+            6 => ["Select stage selection preference.", pick(self.stages, "OFF: Stage selection disabled.", "ON: Stage selection enabled.")],
+            7 => ["Select help message preference.", pick(self.help, "OFF: Help messages disabled.", "ON: Help messages enabled.")],
+            8 => ["Select subtitle preferences.", pick(self.subtitle, "OFF: Do not display subtitles.", "ON: Display subtitles.")],
+            9 => ["Revert to default settings.", ""],
+            _ => ["Return to Mode Select.", ""],
+        }
+    }
+    /// The modes a row changes, in `Mode::ALL`'s order.
+    fn changes(row: usize, mode: Mode) -> bool {
+        match row {
+            0 | 3 | 4 => matches!(mode, Mode::Arcade | Mode::Team),
+            1 => mode == Mode::Arcade,
+            2 => mode == Mode::Versus,
+            5 | 6 => mode.versus(),
+            8 => !matches!(mode, Mode::Practice | Mode::WeaponMaster),
+            10 => false,
+            _ => true,
+        }
+    }
+}
+
+pub(super) fn confirms(key: Key) -> bool {
+    matches!(key, Key::Start | Key::Button(0 | 2))
+}
+pub(super) fn backs(key: Key) -> bool {
+    matches!(key, Key::Back | Key::Button(1 | 3))
+}
+fn moved(i: usize, n: usize, key: Key) -> usize {
+    match key {
+        Key::Up => (i + n - 1) % n,
+        Key::Down => (i + 1) % n,
+        _ => i,
+    }
+}
+
+impl Play {
+    /// Mode Select.
+    pub(super) fn mode_key(&mut self, key: Key) {
+        let menu = &mut self.menu;
+        menu.since = self.tick;
+        if let Some((page, i)) = menu.open.last_mut() {
+            *i = moved(*i, page.items().len(), key);
+        } else {
+            menu.left = moved(menu.left, LEFT.len(), key);
+        }
+        if backs(key) || key == Key::Left {
+            if menu.open.pop().is_none() && backs(key) {
+                self.screen = Screen::Title;
+            }
+            return;
+        }
+        let go = menu.chosen().2;
+        let opens = key == Key::Right && matches!(go, Go::Open(_));
+        if !confirms(key) && !opens {
+            return;
+        }
+        match go {
+            Go::Open(page) => menu.open.push((page, 0)),
+            Go::Play(mode, variant) => {
+                self.mode = mode;
+                self.variant = variant;
+                self.begin_mode();
+            }
+            Go::Movie(id) => self.cinema = cinema::Player::new(&self.root, cinema::Item::Movie(id)).ok(),
+            Go::Settings => self.screen = Screen::Settings,
+            Go::Records => self.screen = Screen::Records,
+        }
+        self.row = 0;
+    }
+    pub(super) fn settings_key(&mut self, key: Key) {
+        self.row = moved(self.row, ROWS.len(), key);
+        match key {
+            Key::Left | Key::Right => {
+                self.settings.turn(self.row, key == Key::Right);
+                super::keep("settings", &self.settings);
+            }
+            _ if backs(key) || (confirms(key) && self.row == ROWS.len() - 1) => self.screen = Screen::Mode,
+            _ if confirms(key) && self.row == ROWS.len() - 2 => {
+                self.settings = Settings::default();
+                super::keep("settings", &self.settings);
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn records_key(&mut self, key: Key) {
+        match key {
+            Key::Left | Key::Up => self.row = (self.row + RECORDS.len() - 1) % RECORDS.len(),
+            Key::Right | Key::Down => self.row = (self.row + 1) % RECORDS.len(),
+            _ if backs(key) || confirms(key) => self.screen = Screen::Mode,
+            _ => {}
+        }
+    }
+}
+
+const RECORDS: [&str; 4] = ["Time Attack  Standard", "Time Attack  Alternative", "Time Attack  Extreme", "Survival"];
+
+/// The clouds behind the menus, across the whole window.
+fn clouds(b: &mut Board<'_>, tick: usize) -> Result<()> {
+    let beyond = b.beyond();
+    let (left, right) = (-beyond[0], 640. + beyond[0]);
+    b.fill([left, -beyond[1], right, 448. + beyond[1]], C::BLACK);
+    let t = tick as f32;
+    for (index, wide, speed, alpha) in [(16, 1024., 0.25, 0x80), (17, 512., 0.375, 0x60)] {
+        let mut x = left - (left + t * speed).rem_euclid(wide);
+        while x < right {
+            b.image(MENU, index, [x, 0., x + wide, 448.], [0., 0., wide, 448.], tone(0x80, 0x80, 0x80, alpha))?;
+            x += wide;
+        }
+    }
+    Ok(())
+}
+/// The bronze head of a menu, mirrored in the middle.
+fn head(b: &mut Board<'_>, record: usize, index: usize) -> Result<()> {
+    b.image(record, index, [0., 0., 320., 96.], [0., 0., 320., 96.], C::WHITE)?;
+    b.image(record, index, [320., 0., 640., 96.], [320., 0., 0., 96.], C::WHITE)
+}
+fn foot(b: &mut Board<'_>, top: f32) {
+    let [x, _] = b.beyond();
+    b.fill([-x, top, 640. + x, 424.], C::BLACK);
+}
+
+/// The light that goes to and fro on the chosen line.
+fn shine(b: &mut Board<'_>, [x, y, right, bottom]: [f32; 4], time: f32, color: C) {
+    let peak = x + (right - x) * (0.5 + 0.5 * (time * 0.0407).sin());
+    b.fade([x, y, peak, bottom], true, color);
+    b.fade([right, y, peak, bottom], true, color);
+}
+
+pub fn mode(game: &mut Play, p: &Painter) -> Result<()> {
+    let mut b = Board::new(p, &mut game.art, &game.root);
+    clouds(&mut b, game.tick)?;
+    b.image(MENU, 1, [-8., 0., 232., 448.], [0., 0., 240., 448.], tone(0x80, 0x80, 0x80, 0x66))?;
+    let menu = &game.menu;
+    let time = (game.tick - menu.since.min(game.tick)) as f32;
+    let grey = tone(0x60, 0x60, 0x60, 0x80);
+    let yellow = tone(0x80, 0x80, (64. - 64. * (time * 0.1).cos()) as u8, 0x80);
+    let way = tone(0x80, 0x71, 0x46, 0x80);
+    for (i, (name, ..)) in LEFT.iter().enumerate() {
+        let y = 85. + 40. * i as f32;
+        let here = i == menu.left;
+        if here && menu.open.is_empty() {
+            shine(&mut b, [0., y, 232., y + 32.], time, C::WHITE);
+        }
+        b.text(
+            MIDDLE,
+            1,
+            [213., y + 4.],
+            1.,
+            if !here {
+                grey
+            } else if menu.open.is_empty() {
+                yellow
+            } else {
+                way
+            },
+            name,
+        );
+    }
+    // While the left list is chosen from, the right one shows what it opens.
+    let (page, chosen) = match menu.open.last() {
+        Some(&(page, i)) => (page, Some(i)),
+        None => match LEFT[menu.left].2 {
+            Go::Open(page) => (page, None),
+            _ => unreachable!("the left list opens pages"),
+        },
+    };
+    let mut row = 0;
+    if !page.title().is_empty() {
+        b.text(MIDDLE, -1, [271., 89.], 1., way, page.title());
+        row = 1;
+    }
+    for (i, (name, _, go)) in page.items().iter().enumerate() {
+        let (x, y) = (8. * (i + row) as f32, 40. * (i + row) as f32);
+        b.light(MENU, 0, [237.9 + x, 86.9 + y, 581.9 + x, 118.9 + y], [0., 0., 344., 32.], C::WHITE)?;
+        if chosen == Some(i) {
+            shine(&mut b, [238. + x, 85. + y, 582. + x, 117. + y], time, C::WHITE);
+        }
+        let more = if matches!(go, Go::Open(_)) { " \u{1}" } else { "" };
+        b.text(MIDDLE, -1, [271. + x, 89. + y], 1., if chosen == Some(i) { yellow } else { grey }, &format!("{name}{more}"));
+    }
+    head(&mut b, ROSTER, 3)?;
+    b.text(MIDDLE, 0, [320., 25.], 1., C::WHITE, "MODE SELECT");
+    let help = menu.chosen().1;
+    foot(&mut b, if help.contains('\n') { 378. } else { 392. });
+    b.foot(help, true);
+    Ok(())
+}
+
+pub fn settings(game: &mut Play, p: &Painter) -> Result<()> {
+    let mut b = Board::new(p, &mut game.art, &game.root);
+    clouds(&mut b, game.tick)?;
+    let [beyond, _] = b.beyond();
+    b.window([-beyond - 4., 25., 644. + beyond, 59.]);
+    b.text(MIDDLE, -1, [46., 33.], 1., C::WHITE, "Game Settings");
+    b.window([17., 89., 419., 347.]);
+    b.window([420., 89., 623., 343.]);
+    let (s, usual) = (&game.settings, Settings::default());
+    let shift = |i: usize| if i < 9 { 0. } else { 38. };
+    for (i, row) in ROWS.iter().enumerate() {
+        let y = 97. + 19. * i as f32 + shift(i);
+        let here = i == game.row;
+        if here {
+            shine(&mut b, [23., y - 1., 413., y + 19.], game.tick as f32, C::from_rgb(0xc8, 0xcc, 0xd4));
+        }
+        b.text(SMALL, -1, [21., y], 1., if here { tone(0x80, 0x80, 0, 0x80) } else { tone(0x7c, 0x7c, 0x7c, 0x80) }, row);
+        let color = if s.value(i) == usual.value(i) { tone(0, 0x7c, 0, 0x80) } else { C::WHITE };
+        b.text(SMALL, 0, [366., y], 1., color, &s.value(i));
+        if here && i < 9 {
+            for (on, x, arrow) in [(false, 306., "\u{3}"), (true, 403., "\u{1}")] {
+                let mut next = s.clone();
+                next.turn(i, on);
+                if next != *s {
+                    b.text(MIDDLE, 0, [x, y - 2.], 1., C::WHITE, arrow);
+                }
+            }
+        }
+    }
+    for (i, mode) in Mode::ALL.into_iter().filter(|&m| m != Mode::Watch).enumerate() {
+        let name = ["Arcade", "VS Battle", "Time Attack", "Survival", "Team Battle", "VS Team Battle", "Practice", "Weapon Master"][i];
+        let bright = if Settings::changes(game.row, mode) { 0x80 } else { 0x4c };
+        b.text(SMALL, 0, [521.5, 93.5 + 15. * i as f32], 1., tone(bright, bright, bright, 0x80), name);
+    }
+    foot(&mut b, 378.);
+    let [what, value] = s.help(game.row);
+    b.lines([20., 381.], 22., C::WHITE, &format!("{what}\n{value}"));
+    b.button(1, [552.5, 402.5]);
+    b.text(SMALL, -1, [571., 404.], 1., C::WHITE, "Back");
+    Ok(())
+}
+
+pub fn records(game: &mut Play, p: &Painter) -> Result<()> {
+    let mut b = Board::new(p, &mut game.art, &game.root);
+    clouds(&mut b, game.tick)?;
+    let [beyond, _] = b.beyond();
+    b.window([-beyond - 4., 25., 644. + beyond, 59.]);
+    b.text(MIDDLE, -1, [46., 33.], 1., C::WHITE, "Records");
+    b.window([60., 84., 580., 370.]);
+    b.text(MIDDLE, 0, [320., 92.], 1., tone(0x80, 0x80, 0, 0x80), &format!("\u{3}  {}  \u{1}", RECORDS[game.row]));
+    let survival = game.row == 3;
+    let mut best: Vec<(usize, u32)> = if survival {
+        game.records.survival.iter().filter(|r| r.1 > 0).map(|r| (r.0, r.1)).collect()
+    } else {
+        game.records.times(game.row).iter().enumerate().filter(|r| r.1 .0 != u32::MAX).map(|(i, r)| (i, r.0)).collect()
+    };
+    if !survival {
+        best.sort_by_key(|r| r.1);
+    }
+    if best.is_empty() {
+        b.text(SMALL, 0, [320., 210.], 1., tone(0x60, 0x60, 0x60, 0x80), "Nothing has been acquired yet.");
+    }
+    for (i, (fighter, value)) in best.into_iter().take(10).enumerate() {
+        let y = 128. + 23. * i as f32;
+        b.text(SMALL, 1, [130., y], 1., tone(0, 0x7c, 0, 0x80), &(i + 1).to_string());
+        b.text(SMALL, -1, [160., y], 1., C::WHITE, &game.names[fighter]);
+        let value = if survival { format!("{value} WINS") } else { super::hud::time(value) };
+        b.text(SMALL, 1, [540., y], 1., C::WHITE, &value);
+    }
+    foot(&mut b, 392.);
+    b.foot("View game records.", false);
+    Ok(())
+}
+
+/// The flames' color of a mode. The original's; VS Battle's, Practice's and the teams' are not measured.
+pub(super) fn flames(mode: Mode) -> [u8; 3] {
+    match mode {
+        Mode::Survival => [0x83, 0x11, 0x86],
+        Mode::TimeAttack => [0x33, 0x83, 0x08],
+        Mode::Team | Mode::VersusTeam => [0x86, 0x4c, 0x08],
+        Mode::Versus => [0x86, 0x1a, 0x10],
+        Mode::Practice => [0x60, 0x70, 0x80],
+        _ => [0x0a, 0x6f, 0x92],
+    }
+}
+/// A fighter's first picture in the bank of tiles, one for each costume.
+fn tile(fighter: usize, costume: usize) -> usize {
+    const FIRST: [usize; 24] = [0, 3, 6, 9, 11, 14, 17, 20, 22, 25, 27, 30, 34, 36, 39, 42, 47, 49, 45, 33, 53, 59, 65, 51];
+    let first = FIRST[fighter];
+    let next = FIRST.iter().copied().filter(|&n| n > first).min().unwrap_or(71);
+    if first + costume < next {
+        first + costume
+    } else {
+        first
+    }
+}
+/// The flames' picture at a tick; the right side is ten ahead.
+pub(super) fn flame(tick: usize, right: bool) -> usize {
+    20 + (tick / 2 + if right { 10 } else { 0 }) % 30
+}
+/// The picture of a fighter's shape: in the tiles' order, but for Inferno, who has none.
+pub(super) fn shape(fighter: usize, costume: usize) -> usize {
+    let tile = tile(fighter, costume);
+    50 + tile - usize::from(tile >= 33)
+}
+const FRAME: usize = 71;
+const MASK: usize = 72;
+const QUESTION: usize = 73;
+const LOCKED: usize = 74;
+
+pub fn select(game: &mut Play, p: &Painter) -> Result<()> {
+    let tick = game.tick;
+    let two = !game.mode.single();
+    let team = game.mode.team();
+    let color = flames(game.mode);
+    let cell_of = |game: &Play, seat: usize| if game.random[seat] { RANDOM } else { game.picks[seat] };
+    let cursors = [cell_of(game, 0), cell_of(game, 1)];
+    let shown: Vec<bool> = GRID.iter().map(|&f| f == RANDOM || game.available(f)).collect();
+    let mut b = Board::new(p, &mut game.art, &game.root);
+    let [beyond, _] = b.beyond();
+    let pulse = 0.94 + 0.06 * (tick as f32 * 0.05).sin();
+    let [r, g, blue] = color.map(|v| (f32::from(v) * pulse) as u8);
+    // The flames stand at the board's sides and go on, mirrored, to the window's.
+    let mut sides = Vec::new();
+    let mut x = 0.;
+    let mut flip = true;
+    while x < 256. + beyond {
+        sides.push(([256. - x - 256., 256. - x], flip, false));
+        sides.push(([384. + x, 640. + x], !flip, true));
+        x += 256.;
+        flip = !flip;
+    }
+    let bar = |v: u8, up: u8| v.saturating_add(up);
+    b.fade([-beyond, 48., 640. + beyond, 0.], false, flat(bar(r, 0x1c), bar(g, 0x37), bar(blue, 0x2d), 0x60));
+    const BANDS: usize = 12;
+    for &([x, right], flip, side) in &sides {
+        for i in 0..BANDS {
+            let at = |i: usize| 173. + (448. - 173.) * i as f32 / BANDS as f32;
+            let (top, bottom) = (at(i), at(i + 1));
+            let part = (i as f32 + 0.5) / BANDS as f32;
+            let [r, g, blue] = [r, g, blue].map(|v| (f32::from(v) * part) as u8);
+            let [u, v] = if flip { [128., 0.] } else { [0., 128.] };
+            let down = |y: f32| (y - 173.) * 192. / 275.;
+            b.light(ROSTER, flame(tick, side), [x, top, right, bottom], [u, down(top), v, down(bottom)], tone(r, g, blue, 0x80))?;
+        }
+    }
+    for seat in 0..2 {
+        let white = game.select.white(seat, tick);
+        if white > 0. {
+            let index = shape(game.picks[seat], game.outfits[seat]);
+            let (place, from) = if seat == 0 { ([0., 0., 224., 448.], [0., 0., 128., 256.]) } else { ([416., 0., 640., 448.], [128., 0., 0., 256.]) };
+            b.image(ROSTER, index, place, from, tone(0x80, 0x80, 0x80, (white * 128.) as u8))?;
+        }
+    }
+    for side in 0..if two { 2 } else { 1 } {
+        let (x, right) = if side == 0 { (-beyond, 264.) } else { (376., 640. + beyond) };
+        b.fade([x, 370., right, 448.], false, flat(0x26, 0, 0x40, 0x80));
+    }
+    b.image(ROSTER, 2, [152., 0., 488., 448.], [0., 0., 336., 448.], C::WHITE)?;
+    b.image(ROSTER, 1, [0., 0., 16., 448.], [16., 0., 0., 448.], C::WHITE)?;
+    b.image(ROSTER, 1, [624., 0., 640., 448.], [0., 0., 16., 448.], C::WHITE)?;
+    head(&mut b, ROSTER, 3)?;
+    for (cell, &fighter) in GRID.iter().enumerate() {
+        let (c, r) = ((cell % 4) as f32, (cell / 4) as f32);
+        let seat = (0..2).rev().find(|&s| (s == 0 || two) && cursors[s] == fighter);
+        let grown = if seat.is_some() { 0. } else { 4.8 };
+        let (x, y) = (192. + 64. * c, 50. + 62. * r);
+        let (sx, sy) = (204.9 + 58.6 * c, 61.6 + 62. * r);
+        b.tile(MASK, [sx, sy, sx + 54.4, sy + 54.4], C::from_black_alpha(130))?;
+        let at = [x + grown, y + grown, x + 64. - grown, y + 64. - grown];
+        let index = if !shown[cell] {
+            LOCKED
+        } else if fighter == RANDOM {
+            QUESTION
+        } else {
+            tile(fighter, seat.map_or(0, |s| game.outfits[s]))
+        };
+        b.tile(index, at, C::WHITE)?;
+        b.tile(FRAME, at, C::WHITE)?;
+    }
+    b.image(ROSTER, 14, [152., 0., 488., 64.], [0., 0., 336., 64.], C::WHITE)?;
+    for seat in (0..if two { 2 } else { 1 }).rev() {
+        let Some(cell) = GRID.iter().position(|&f| f == cursors[seat]) else { continue };
+        let (x, y) = (176. + 64. * (cell % 4) as f32, 36. + 62. * (cell / 4) as f32);
+        let glow = if game.ready[seat] { 0x80 } else { (0x70 as f32 + 0x10 as f32 * (tick as f32 * 0.15).sin()) as u8 };
+        let index = [5, if game.mode.versus() { 9 } else { 6 }][seat];
+        b.image(ROSTER, index, [x, y, x + 96., y + 80.], [0., 0., 96., 80.], tone(glow, glow, glow, 0x80))?;
+    }
+    b.text(MIDDLE, 0, [320., 25.], 1., C::WHITE, if team { "TEAM SELECT" } else { "CHARACTER SELECT" });
+    b.button(0, [27.5, 4.5]);
+    b.text(SMALL, -1, [49., 6.], 1., C::WHITE, "CHANGE COSTUME");
+    for seat in 0..if two { 2 } else { 1 } {
+        let name = if game.random[seat] { "RANDOM" } else { &game.names[game.picks[seat]] };
+        let index = if game.random[seat] { usize::MAX } else { game.picks[seat] };
+        // (the widest names meet the tiles: they are drawn smaller, as the original's VS screen does)
+        let (across, x) = if seat == 0 { (-1, 36.) } else { (1, 604.) };
+        let scale = b.fitting(index, name, 0.75, 170.);
+        b.name(across, [x, 399.25], scale, index, name);
+        if game.ready[seat] {
+            b.text(MIDDLE, 0, [[104., 536.][seat], 366.], 1., tone(0x80, 0x80, 0, 0x80), "READY");
+        }
+    }
+    if !two {
+        let extra = match game.mode {
+            Mode::TimeAttack => ["Standard", "Alternative", "Extreme"][game.variant].to_owned(),
+            _ => String::new(),
+        };
+        let name = ["Arcade", "", "Time\nAttack", "Survival", "Team\nBattle", "", "", "Weapon\nMaster", ""][game.mode as usize];
+        let soft = tone(0x80, 0x80, 0x80, 0x6c);
+        let lines: Vec<&str> = name.lines().chain((!extra.is_empty()).then_some(extra.as_str())).collect();
+        for (i, line) in lines.iter().enumerate() {
+            b.text(MIDDLE, 0, [523., 130.5 + 40. * i as f32], 1.1, soft, line);
+        }
+        let best = match game.mode {
+            Mode::Survival => game.records.survival.first().filter(|r| r.1 > 0).map(|r| format!("{} WINS", r.1)),
+            Mode::TimeAttack => game.records.times(game.variant).get(game.picks[0]).filter(|r| r.0 != u32::MAX).map(|r| super::hud::time(r.0)),
+            _ => None,
+        };
+        if let Some(best) = best {
+            b.text(MIDDLE, 0, [523., 146. + 40. * lines.len() as f32], 1., soft, &best);
+        }
+    }
+    if team {
+        for seat in 0..if two { 2 } else { 1 } {
+            let members = &game.series.teams[seat];
+            for i in 0..game.team_size {
+                let (x, y) = if seat == 0 { (22. + 40. * (i % 4) as f32, 300. + 40. * (i / 4) as f32) } else { (458. + 40. * (i % 4) as f32, 300. + 40. * (i / 4) as f32) };
+                let at = [x, y, x + 38., y + 38.];
+                b.tile(members.get(i).map_or(LOCKED, |m| tile(m.fighter, m.outfit)), at, C::WHITE)?;
+                b.tile(FRAME, at, C::WHITE)?;
+            }
+        }
+    } else if game.settings.help && tick.saturating_sub(game.entered) < 180 {
+        b.window([9., 161., 191., 215.]);
+        b.text(SMALL, -1, [21.5, 179.], 1., tone(0x80, 0x80, 0, 0x80), "Select character.");
+    }
+    Ok(())
+}
+
+impl Play {
+    /// The cursor of a seat, one key on.
+    pub(super) fn point(&mut self, seat: usize, key: Key) {
+        let from = if self.random[seat] { RANDOM } else { self.picks[seat] };
+        let to = roster::navigate(from, key, |n| self.available(n));
+        self.random[seat] = to == RANDOM;
+        if to != RANDOM {
+            self.pick(seat, to);
+        }
+    }
+    /// "?" becomes a fighter.
+    pub(super) fn draw_lot(&mut self, seat: usize) {
+        if !std::mem::take(&mut self.random[seat]) {
+            return;
+        }
+        let team = &self.series.teams[seat];
+        let open: Vec<usize> = GRID.iter().copied().filter(|&f| f != RANDOM && self.available(f) && team.iter().all(|p| p.fighter != f)).collect();
+        if let Some(&fighter) = open.get(self.tick.wrapping_mul(2_654_435_761) / 7 % open.len().max(1)) {
+            self.pick(seat, fighter);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_mode_is_in_the_menu_and_opens_where_it_is() {
+        for mode in Mode::ALL {
+            for variant in 0..if mode == Mode::TimeAttack { 3 } else { 1 } {
+                assert_eq!(Menu::at(mode, variant).chosen().2, Go::Play(mode, variant));
+            }
+        }
+    }
+    #[test]
+    fn settings_reach_the_rules() {
+        let mut s = Settings::default();
+        assert_eq!(s.rules(Mode::Arcade, 0), (2, 200, 3000));
+        assert_eq!(s.rules(Mode::TimeAttack, 2).0, 1);
+        assert_eq!(s.level(Mode::TimeAttack, 1), 2);
+        s.rounds = [4, 0];
+        s.life = 0;
+        s.time[1] = TIMES.len() - 1;
+        assert_eq!(s.rules(Mode::Arcade, 0), (5, 180, 3000));
+        assert_eq!(s.rules(Mode::Versus, 0), (1, 200, usize::MAX));
+        assert_eq!(s.rules(Mode::Survival, 0), (1, 200, 3000));
+    }
+    #[test]
+    fn each_costume_has_its_tile_or_the_first() {
+        assert_eq!([tile(0, 2), tile(0, 3), tile(3, 1), tile(3, 2), tile(22, 5), tile(22, 6)], [2, 0, 10, 9, 70, 65]);
+    }
+}
