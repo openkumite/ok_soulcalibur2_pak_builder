@@ -668,6 +668,7 @@ impl Fight {
             actor.paired = Some(frame);
         }
         if damage > 0 && self.result.is_none() {
+            let damage = self.actors[i].against(&self.actors[1 - i], damage as f32);
             pair.total += damage;
             let victim = &mut self.actors[1 - i];
             if self.training && i == 0 {

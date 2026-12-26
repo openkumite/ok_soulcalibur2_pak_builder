@@ -30,18 +30,28 @@ impl Charge {
         };
         Self { level, left, part }
     }
+    /// How much of its time is left, of 1.
+    pub(super) fn left(self) -> f32 {
+        let whole = match self.level {
+            0 => return 0.,
+            1 => 90,
+            2 => 90 + (90 * u32::from(self.part) / 44) as u8,
+            _ => 180,
+        };
+        f32::from(self.left) / f32::from(whole)
+    }
     pub(super) fn wane(&mut self) {
         self.left = self.left.saturating_sub(1);
         if self.left == 0 {
             *self = Self::default();
         }
     }
-    /// The damage of a blow in percent, and whether it counts as a counter.
+    /// The factor of a blow's damage, and whether it counts as a counter.
     /// None: the defender's own state decides.
-    pub(super) fn blow(self) -> Option<(i32, bool)> {
+    pub(super) fn blow(self) -> Option<(f32, bool)> {
         match self.level {
-            3 => Some((150, true)),
-            2 => Some((100 + 30 * i32::from(self.part) / 44, false)),
+            3 => Some((1.5, true)),
+            2 => Some((1. + 0.3 * f32::from(self.part) / 44., false)),
             // shortcut: the yellow charge only strengthens the attacks with a Guard Impact of their own, which the fight does not have yet
             _ => None,
         }
@@ -86,7 +96,7 @@ mod tests {
 
     #[test]
     fn levels_grow_and_fade() {
-        for (frame, level, ticks, percent) in [(20, 1, 90, None), (31, 2, 90, Some((100, false))), (74, 2, 177, Some((129, false))), (75, 3, 180, Some((150, true)))] {
+        for (frame, level, ticks, percent) in [(20, 1, 90, None), (31, 2, 90, Some((1., false))), (74, 2, 177, Some((1. + 0.3 * 43. / 44., false))), (75, 3, 180, Some((1.5, true)))] {
             let mut c = Charge::gathered(frame);
             assert_eq!((c.level, c.blow()), (level, percent), "{frame}");
             for _ in 1..ticks {

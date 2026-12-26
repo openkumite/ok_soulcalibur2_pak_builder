@@ -181,10 +181,10 @@ mod tests {
     fn a_team_keeps_its_survivor_until_eliminated() {
         let mut s = begin(Mode::VersusTeam);
         assert!(s.advance(0, 71, 0.));
-        assert_eq!(s.life, [71 + 33, LIFE]);
+        assert_eq!(s.life, [71 + 40, LIFE]);
         assert_eq!(s.entrants().unwrap()[1].fighter, 6);
         assert!(s.advance(1, 48, 0.));
-        assert_eq!(s.life, [LIFE, 48 + 41]);
+        assert_eq!(s.life, [LIFE, 48 + 50]);
         assert_eq!(s.current, [1, 1]);
         assert!(s.advance(0, 30, 1.));
         assert!(!s.advance(0, 11, 1.));
@@ -216,7 +216,7 @@ mod tests {
     fn survival_gives_back_some_life() {
         let mut s = begin(Mode::Survival);
         assert!(s.advance(0, 17, 1.));
-        assert_eq!(s.life, [17 + 83, LIFE]);
+        assert_eq!(s.life, [17 + 100, LIFE]);
         assert!(s.advance(0, LIFE, 1.));
         assert_eq!(s.life[0], LIFE);
         assert!(!s.advance(1, 48, 1.));

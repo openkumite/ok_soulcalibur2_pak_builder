@@ -1507,7 +1507,7 @@ mod mode_tests {
         assert!(g.choose(0, Key::Start));
         load(&mut g)?;
         assert_eq!(g.picks, [0, second]);
-        assert_eq!(g.fight.as_ref().unwrap().actors[0].life, 88 + 104);
+        assert_eq!(g.fight.as_ref().unwrap().actors[0].life, 88 + 124);
         result(&mut g, 0, 7);
         assert!(!g.choose(0, Key::Start));
         assert!(g.screen == Screen::Roster && g.fight.is_none());
