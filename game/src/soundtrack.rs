@@ -53,6 +53,57 @@ pub fn decode(root: &Path, id: usize) -> Result<Track> {
     Ok(Track { rate: pcm.rate, loop_at, samples: pcm.samples })
 }
 
+/// The arena's family, as the program numbers them, of a stage record.
+fn family(stage: usize) -> usize {
+    match stage {
+        20..=160 => (stage - 20) / 14 + 1,
+        161..=181 => 12,
+        182..=201 => 13,
+        202..=235 => 14,
+        236..=316 => 15,
+        _ => 16,
+    }
+}
+/// The track of a match. `destined`: whom Arcade's seventh match is against.
+pub fn battle(stage: usize, destined: Option<u8>, master: bool) -> usize {
+    match destined {
+        Some(5 | 2 | 15 | 23 | 24 | 25) => return 55,
+        Some(6 | 11 | 12 | 13 | 20 | 22 | 26) => return 56,
+        Some(1 | 3 | 4 | 17 | 18 | 21 | 28) => return 57,
+        Some(_) => return 30,
+        None => {}
+    }
+    match family(stage) {
+        // Weapon Master's missions name one of these; which is provisional.
+        15 if master => 44 + (stage - 246) / 7 % 6,
+        16 if master => 50 + (stage - 328) / 7 % 5,
+        n @ 1..=10 => 26 + n,
+        n @ 11..=14 => 29 + n,
+        15 => 49,
+        _ => 54,
+    }
+}
+pub fn title(stage: usize) -> &'static str {
+    [
+        "UNWAVERING RESOLVE",
+        "GUIDED BY WIND",
+        "EVIL REBORN",
+        "RAISE THY SWORD",
+        "BRAVE SWORD, BRAVER SOUL",
+        "CHASING DEATH",
+        "DESTINY AWAITS NO ONE",
+        "NO TURNING BACK",
+        "ETERNAL STRUGGLE",
+        "HUBRIS",
+        "HELLFIRE",
+        "SWORD OF THE PATRIOT",
+        "CONFRONTATION",
+        "ORDINARY PAIN",
+        "MAZE OF THE BLADE",
+        "LABYRINTH OF MOONLIGHT",
+    ][family(stage) - 1]
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

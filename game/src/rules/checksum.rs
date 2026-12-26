@@ -21,7 +21,7 @@ impl Hasher for Digest {
 impl Fight {
     pub fn checksum(&self, seed: u64) -> u64 {
         let mut h = Digest(seed);
-        (self.time, self.freeze, self.result, self.wins, self.target_wins, self.round, self.finished, self.ring_out, self.shoe_contact).hash(&mut h);
+        (self.time, self.freeze, self.result, self.wins, self.target_wins, self.round, self.finished, self.opening, self.ring_out, self.shoe_contact).hash(&mut h);
         self.right.to_array().map(f32::to_bits).hash(&mut h);
         self.pair.as_ref().map(super::grapple::Pair::hash_fields).hash(&mut h);
         for p in &self.actors {

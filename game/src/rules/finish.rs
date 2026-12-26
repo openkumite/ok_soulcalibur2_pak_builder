@@ -4,7 +4,7 @@ use super::{Action, Fight, Vec3};
 
 impl Fight {
     pub(super) fn finish_motion(&mut self) {
-        if self.finished > 106 {
+        if self.finished > super::HOLD {
             return;
         }
         if self.freeze > 0 {

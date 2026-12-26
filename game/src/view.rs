@@ -4,7 +4,7 @@ use super::effects::Effects;
 use super::gpu::{Gpu, Sdk};
 use super::hair::Hair;
 use super::light::{self, Lighting, Patch};
-use super::performance::Framing;
+use super::performance::{Framing, NUMBER};
 use super::{Cut, Shot};
 use crate::rules::{data::record, feet::Feet, hands::Hands, Action, Actor, Fight};
 use anyhow::{ensure, Context, Result};
@@ -458,6 +458,17 @@ impl Scene {
             let slope = self.arena.light.slope();
             cam.shadow = Some(Shadow { toward: [slope.x, 1., slope.y], floor: ground.y, alpha: 0.54, around: [ground, body.head].map(|p| p.to_array()) });
             cam
+        } else if let Shot::Continue(i) | Shot::Over(i) = cut.shot {
+            // Around the beaten fighter, nearer and higher.
+            let tick = cut.tick as f32 + if matches!(cut.shot, Shot::Over(_)) { 10. * NUMBER as f32 } else { 0. };
+            let near = (tick / 600.).min(1.);
+            let actor = &fight.actors[i];
+            let goal = self.players[i].pose(r, actor, &self.arena.stage.floor, Source::Local(fight, None))?.ground + Vec3::Y * 0.3;
+            let (yaw, radius) = (actor.yaw + tick * 0.0075, 4.2 - 1.7 * near);
+            let eye = fight.before_wall(goal, goal + Vec3::new(yaw.sin() * radius, 1.1 + 1.3 * near, yaw.cos() * radius));
+            let mut cam = Camera::new(eye.to_array(), goal.to_array(), 0.63);
+            cam.clip = [0.3, 10000.];
+            cam
         } else {
             let yaw = -0.98 + eased * 1.15;
             let radius = 6.6 - eased * 2.2;
@@ -501,6 +512,9 @@ impl Scene {
         // the camera backs away, and keep foreground walls out of the shot.
         let (distance, elevation, fov) = if shrine { (distance * 1.52, 0.50, 0.435) } else { (distance, 0.75, 0.66) };
         let distance = distance.max(half_height / (0.5_f32 * fov).tan() + 0.42);
+        // From afar while a round is called.
+        let far = (fight.opening as f32 / 60. - 1.).max(0.);
+        let distance = distance * (1. + 1.4 * far * far);
         let angle = replay.map_or(0., |t| (t - 0.5) * 0.76);
         let side = Quat::from_rotation_y(0.48 * arc + angle) * side;
         let eye = target + side * distance + Vec3::Y * (elevation + arc * 0.85);

@@ -1,17 +1,19 @@
 use super::{
-    board::{self, Letters, Shown},
-    data, menu, portrait, Mode, Play, Screen, Series,
+    board::{self, tone, Board, Letters, Shout, Shown, Style, MIDDLE, SMALL, TITLE},
+    data, menu,
+    performance::{Cut, Shot, NUMBER},
+    voices::{called, Call},
+    Mode, Play, Screen, Series,
 };
-use crate::rules::{data::Level, Fight, Impact, LIFE};
+use crate::rules::{data::Level, Fight, Impact, CALL, LIFE, STAGES};
 use anyhow::{Context, Result};
 use kumite_sdk::ui::{pos2, vec2, Align2, Color32 as C, FontId, Painter, Pos2, Rect, Texture, TextureId};
-use ok_soulcalibur2_converter::{archive::sections, portrait_slot, texture};
+use ok_soulcalibur2_converter::{archive::sections, texture};
 use std::{collections::BTreeMap, path::Path};
 
 #[derive(Default)]
 pub struct Art {
     images: BTreeMap<usize, Texture>,
-    rendered: BTreeMap<usize, Texture>,
     battle: Option<Vec<Texture>>,
     /// By record, section and place in its bank.
     pictures: BTreeMap<(usize, usize, usize), Texture>,
@@ -54,19 +56,6 @@ impl Art {
         }
         self.battle.as_deref().context("missing battle art")
     }
-    fn face(&mut self, root: &Path, index: usize) -> Result<(TextureId, Rect)> {
-        let uv = |bottom| Rect::from_min_max(pos2(0., 0.), pos2(1., bottom));
-        if let Some(slot) = portrait_slot(index) {
-            return Ok((self.image(root, slot)?, uv(0.75)));
-        }
-        if let std::collections::btree_map::Entry::Vacant(entry) = self.rendered.entry(index) {
-            let bytes = data::record(root, 4, ok_soulcalibur2_converter::fighter_slot(index))?;
-            let pixels = portrait::portrait(&bytes)?;
-            entry.insert(Texture::new([portrait::W as u32, portrait::H as u32], true, &pixels));
-        }
-        Ok((self.rendered[&index].id(), uv(1.)))
-    }
-
     fn image(&mut self, root: &Path, slot: usize) -> Result<TextureId> {
         if let std::collections::btree_map::Entry::Vacant(entry) = self.images.entry(slot) {
             let b = data::record(root, 2, slot)?;
@@ -119,23 +108,35 @@ const NAMES: [(usize, usize, usize); 24] = [
 pub(super) fn time(t: u32) -> String {
     format!("{}'{:02}\"{:02}", t / 3600, t / 60 % 60, t % 60 * 100 / 60)
 }
-fn clock(t: u32) -> String {
-    format!("{:02}:{:02}.{:02}", t / 3600, t / 60 % 60, t % 60 * 100 / 60)
-}
-fn battle(p: &Painter, screen: Rect, fight: &Fight, art: &[Texture], run: &Series) {
-    let mode = run.mode;
-    let s = (screen.width() / 640.).min(screen.height() / 448.);
-    let center = screen.center().x;
-    let half = (screen.width() * 0.5 / s).min(448.);
-    let at = |x: f32, y: f32| pos2(center + x * s, screen.top() + y * s);
-    let image = |index: usize, src: [f32; 4], dst: [f32; 4], mirror: bool| {
-        let t = &art[index];
-        let [w, h] = t.size().map(|v| v as f32);
-        let [x, y, right, bottom] = src;
-        let (l, r) = if mirror { (right - 0.5, x + 0.5) } else { (x + 0.5, right - 0.5) };
-        let uv = Rect::from_min_max(pos2(l / w, (y + 0.5) / h), pos2(r / w, (bottom - 0.5) / h));
-        p.image(t.id(), Rect::from_min_max(at(dst[0], dst[1]), at(dst[2], dst[3])), uv, C::WHITE);
+/// What a match is about, in the upper corners.
+fn corners(b: &Board, fight: &Fight, run: &Series, whole: bool) {
+    let [beyond, above] = b.beyond();
+    let (out, y) = (beyond.min(128.), 6. - above);
+    b.spaced(SMALL, -1, [422. + out, y], if run.mode == Mode::Versus { "VS BATTLE" } else { run.mode.label() });
+    let left = match run.mode {
+        Mode::TimeAttack | Mode::Arcade => format!("STAGE {}  {}", run.cleared + 1, time(run.elapsed)),
+        Mode::Survival => format!("{} WINS", run.cleared + u32::from(fight.result == Some(0))),
+        Mode::Team => format!("STAGE {}  {} VS {}", run.cleared + 1, run.remaining(0), run.remaining(1)),
+        Mode::VersusTeam => format!("{} VS {}", run.remaining(0), run.remaining(1)),
+        _ => format!("BATTLE {}", fight.round),
     };
+    if whole {
+        b.spaced(SMALL, -1, [27. - out, y], &left);
+    }
+}
+fn battle(b: &mut Board, fight: &Fight, art: &[Shown], run: &Series) {
+    let [beyond, above] = b.beyond();
+    // (the frames keep to the window's edges)
+    let half = 320. + beyond.min(128.);
+    let image = |index: usize, src: [f32; 4], [x, y, right, bottom]: [f32; 4], mirror: bool| {
+        let (id, size) = art[index];
+        let [w, h] = size.map(|v| v as f32);
+        let [u, v, u2, v2] = src;
+        let (l, r) = if mirror { (u2 - 0.5, u + 0.5) } else { (u + 0.5, u2 - 0.5) };
+        let uv = Rect::from_min_max(pos2(l / w, (v + 0.5) / h), pos2(r / w, (v2 - 0.5) / h));
+        b.p.image(id, b.rect([320. + x, y - above, 320. + right, bottom - above]), uv, C::WHITE);
+    };
+    let filled = ((CALL - fight.opening.min(CALL)) as f32 / 45.).min(1.);
     for (id, actor) in fight.actors.iter().enumerate() {
         let right = id == 1;
         let side = |a: f32, b: f32, top: f32, bottom: f32| if right { [a, top, b, bottom] } else { [-b, top, -a, bottom] };
@@ -146,7 +147,7 @@ fn battle(p: &Painter, screen: Rect, fight: &Fight, art: &[Texture], run: &Serie
         image(0, [220., 0., 264., 42.], side(54., 98., 27., 69.), right);
         let ratio = (actor.life as f32 / fight.mission.as_ref().map_or(fight.life, |m| m.max_life[id]) as f32).clamp(0., 1.);
         if ratio > 0. {
-            image(if ratio <= 0.25 { 3 } else { 2 }, [1., 0., 14., 16.], side(57., 57. + (outside - 68.) * ratio, 30., 47.), right);
+            image(if ratio <= 0.25 { 3 } else { 2 }, [1., 0., 14., 16.], side(57., 57. + (outside - 68.) * ratio * filled, 30., 47.), right);
         }
         let (a, row, b) = NAMES[actor.slot];
         let y = (20 * row) as f32;
@@ -160,20 +161,119 @@ fn battle(p: &Painter, screen: Rect, fight: &Fight, art: &[Texture], run: &Serie
         }
     }
     image(1, [0., 0., 136., 62.], [-68., 9., 68., 71.], false);
-    let seconds = if fight.time_limit() == usize::MAX { "--".into() } else { format!("{:02}", fight.time_limit().saturating_sub(fight.time).div_ceil(60)) };
-    text(p, at(0., 39.), 39. * s, &seconds, C::from_rgb(215, 230, 255));
-    let inset = if crate::touch() { (half * 0.46).min(201.) } else { 140. };
-    text(p, at(half - inset, 14.), 17. * s, mode.label(), C::WHITE);
-    let desc = match mode {
-        Mode::Arcade if run.cleared == 6 => "DESTINED BATTLE".into(),
-        Mode::Arcade if run.cleared == 7 => "FINAL BATTLE".into(),
-        Mode::TimeAttack | Mode::Arcade => format!("STAGE  {}    {}", run.cleared + 1, clock(run.elapsed)),
-        Mode::Survival => format!("WINS  {:02}", run.cleared + u32::from(fight.result == Some(0))),
-        Mode::Team => format!("STAGE  {}    {}  vs  {}", run.cleared + 1, run.remaining(0), run.remaining(1)),
-        Mode::VersusTeam => format!("TEAM   {}  vs  {}", run.remaining(0), run.remaining(1)),
-        _ => format!("ROUND  {}", fight.round),
+    let left = fight.time_limit().saturating_sub(fight.time).div_ceil(60);
+    let (text, late) = if fight.time_limit() == usize::MAX { ("\u{4}".into(), false) } else { (left.to_string(), left < 10) };
+    let style = Style { face: TITLE, scale: [0.649; 2], ink: if late { board::RED } else { board::WHITE }, color: C::WHITE, add: !late };
+    b.write(0, [320., 22.6 - above], style, &text);
+    corners(b, fight, run, true);
+}
+const FIGHT: Shout = Shout { y: 226., ink: board::SLATE, grow: 3e-4, stretch: 0., drift: 12. };
+const BATTLE: Shout = Shout { y: 150., ink: board::SLATE, grow: 2e-4, stretch: 0., drift: -3. };
+const RESULT: Shout = Shout { y: 308., ink: board::GOLDEN, grow: 1.2e-4, stretch: 3., drift: 0. };
+/// The call of a round and its result.
+fn calls(b: &Board, fight: &Fight) {
+    if fight.opening > 0 {
+        let age = (CALL - fight.opening) as f32;
+        let text = match called(fight) {
+            Call::Battle(None) => "BA$l8TTLE".into(),
+            Call::Battle(Some(n)) => format!("BA$l8TTLE {n}"),
+            Call::Last => "FINAL BA$l8TTLE".into(),
+        };
+        b.shout(&text, BATTLE, age, age - (CALL - 12) as f32);
+        b.shout("FI$l2GHT!!", FIGHT, age - 60., age - (CALL - 12) as f32);
+    }
+    let Some(winner) = fight.result else { return };
+    let out = fight.ring_out;
+    let text = if winner == 2 {
+        if fight.actors.iter().all(|a| a.life == 0) {
+            "DOUBLE K.O.!!"
+        } else if out == [true; 2] {
+            "RING OUT!!"
+        } else {
+            "TIME'S UP!!"
+        }
+    } else if out[1 - winner] {
+        "RING OUT!!"
+    } else if fight.time >= fight.time_limit() {
+        "TIME'S UP!!"
+    } else if fight.actors[winner].life == fight.life {
+        "PERFECT!!"
+    } else {
+        "K.O.!!"
     };
-    text(p, at(inset - half, 14.), 17. * s, &desc, C::WHITE);
+    b.shout(text, RESULT, fight.finished as f32 - 12., 0.);
+}
+fn blinks(tick: usize) -> bool {
+    tick % 60 < 40
+}
+/// The scenes around a match.
+fn scene(game: &Play, b: &Board, fight: &Fight, cut: Cut) {
+    let [_, above] = b.beyond();
+    let age = cut.tick as f32;
+    corners(b, fight, &game.series, false);
+    let line = super::voices::Bank::subtitle(&game.voices, cut, fight).filter(|_| game.settings.subtitle);
+    if let Some(line) = line {
+        let band = board::flat(0x19, 0x19, 0x33, 0x46);
+        b.dim([0., 355., 80., 380.], band);
+        b.fill([80., 355., 560., 380.], band);
+        b.dim([640., 355., 560., 380.], band);
+        b.text(SMALL, 0, [320., 357.], 1., tone(0x80, 0x80, 0x93, 0x80), line);
+    }
+    let y = if line.is_some() { 300. } else { 340. };
+    match cut.shot {
+        Shot::Arena => {
+            let title = format!("\u{5}{}", super::soundtrack::title(STAGES[game.stage]));
+            b.text(SMALL, 1, [620. + b.beyond()[0], 380.], 1., tone(0, 0x80, 0, 0x80), &title);
+        }
+        Shot::Entrance(_) => {}
+        Shot::Victory(i) => {
+            let won = i == 0;
+            let (text, ink, grow) = if !game.mode.single() {
+                let slot = game.picks[i];
+                (format!("{} WINS!!", b.written(slot, &game.names[slot])), board::GOLDEN, 1.15e-4)
+            } else if won {
+                ("Y$l7O$l3U WIN!!".into(), board::GOLDEN, 1.5e-4)
+            } else {
+                ("Y$l7O$l3U LOS$l2E!!".into(), board::ROSE, 1e-4)
+            };
+            b.shout(&text, Shout { y, ink, grow, stretch: 0., drift: 0. }, age - 24., 0.);
+            if fight.match_over() {
+                let score = match game.mode {
+                    Mode::TimeAttack => time(game.series.elapsed),
+                    Mode::Survival => format!("{} WINS", game.series.cleared),
+                    _ => String::new(),
+                };
+                b.spaced(MIDDLE, 0, [320., 40. - above], &score);
+                if game.new_record {
+                    b.text(MIDDLE, 0, [320., 68. - above], 1., tone(0x80, 0x6c, 0x43, 0x80), "NEW RECORD!!");
+                }
+            }
+            if cut.holding(fight) && game.mode.versus() {
+                let x = if won { 368. } else { 20. };
+                let left = 9_usize.saturating_sub(game.waited / NUMBER);
+                b.spaced(SMALL, -1, [x, 60. - above], &format!("VERSUS CONTINUE? {left}"));
+            }
+        }
+        Shot::Continue(_) => {
+            let gold = Style { face: TITLE, scale: [1.; 2], ink: board::GOLDEN, color: C::WHITE, add: false };
+            b.write(0, [320., 278.], gold, "CONTINUE?");
+            b.write(0, [320., 338.], gold, &(9 - (cut.tick / NUMBER).min(9)).to_string());
+            if blinks(cut.tick) {
+                b.spaced(SMALL, 0, [320., 390.], "PRESS START");
+            }
+        }
+        Shot::Over(_) => {
+            b.shout("GAME OVER", Shout { y: 340., ink: board::ORANGE, grow: 1e-4, stretch: 0., drift: 0. }, age, 0.);
+        }
+    }
+    let skip = match cut.shot {
+        Shot::Arena | Shot::Entrance(_) => true,
+        Shot::Victory(_) => !fight.match_over(),
+        _ => false,
+    };
+    if skip && blinks(cut.tick) {
+        b.spaced(SMALL, 0, [320., 410.], "PRESS START TO SKIP");
+    }
 }
 fn practice(p: &Painter, screen: Rect, fight: &Fight, training: &super::practice::Training, marks: [Option<glam::Vec2>; 2]) {
     let s = (screen.width() / 640.).min(screen.height() / 448.);
@@ -265,81 +365,51 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
     let rect = |x, y, w, h| Rect::from_center_size(at(x, y), vec2(w, h) * s);
     let label = |x, y, sz, m: &str, col| text(p, at(x, y), sz * s, m, col);
     let uv = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
-    if let Some((_, progress)) = game.replay.current() {
-        label(640., 58., 28., "REPLAY", GOLD);
-        p.rect_filled(rect(640., 656., 380., 3.), 0., EDGE);
-        p.rect_filled(rect(450. + 190. * progress, 656., 380. * progress, 3.), 0., GOLD);
-        label(640., 683., 18., if game.paused { "PAUSED" } else { "START    SKIP" }, C::WHITE);
+    let mut art = std::mem::take(&mut game.art);
+    let shown = (|| {
+        let Some(fight) = &game.fight else { return Ok(false) };
+        let gauges: Vec<Shown> = art.battle(&game.root)?.iter().map(|t| (t.id(), t.size())).collect();
+        let mut b = Board::within(p, &mut art, &game.root, screen);
+        if game.replay.current().is_some() {
+            let [beyond, above] = b.beyond();
+            b.fill([-beyond - 1., -above - 1., 641. + beyond, 28.], C::BLACK);
+            b.fill([-beyond - 1., 419., 641. + beyond, 449. + above], C::BLACK);
+            corners(&b, fight, &game.series, false);
+            b.spaced(MIDDLE, 0, [480., 80.], "REPLAY");
+            if blinks(game.tick) {
+                b.spaced(SMALL, 0, [320., 421.], "PRESS START TO SKIP");
+            }
+        } else if let Some(cut) = game.cut {
+            scene(game, &b, fight, cut);
+            let edge = if matches!(cut.shot, Shot::Arena | Shot::Entrance(_)) { cut.tick.min(cut.duration(fight).saturating_sub(cut.tick + 1)) } else { cut.tick };
+            p.rect_filled(p.screen, 0., C::from_black_alpha(150 - (edge * 150 / 12).min(150) as u8));
+        } else {
+            if !fight.training {
+                battle(&mut b, fight, &gauges, &game.series);
+                if !game.paused {
+                    calls(&b, fight);
+                }
+                if game.versus.is_some() && fight.match_over() && fight.finished > 55 && blinks(game.tick) {
+                    b.spaced(SMALL, 0, [320., 410.], "PRESS START");
+                }
+            }
+            return Ok(false);
+        }
+        anyhow::Ok(true)
+    })();
+    game.art = art;
+    if shown? {
+        if game.paused {
+            label(640., 340., 56., "PAUSE", GOLD);
+        }
         return Ok(());
     }
     if let Some(fight) = &game.fight {
-        if let Some(cut) = game.cut {
-            use super::Shot;
-            let progress = cut.tick as f32 / cut.duration(fight) as f32;
-            let title = match cut.shot {
-                Shot::Arena if game.mode == Mode::Arcade && game.series.cleared == 6 => "DESTINED BATTLE",
-                Shot::Arena if game.mode == Mode::Arcade && game.series.cleared == 7 => "FINAL BATTLE",
-                Shot::Arena => game.mode.label(),
-                Shot::Entrance(i) => &game.names[game.picks[i]],
-                Shot::Victory(i) => &format!("{}    WINS", game.names[game.picks[i]]),
-            };
-            if let Some(line) = super::voices::Bank::subtitle(&game.voices, cut, fight).filter(|_| game.settings.subtitle) {
-                let width = (line.chars().count() as f32 * 16. + 112.).clamp(480., 1230.);
-                p.rect_filled(rect(640., 590., width, 49.), 3., C::from_black_alpha(160));
-                label(640., 590., 28.0_f32.min(1740. / line.len().max(1) as f32), line, C::WHITE);
-            } else {
-                p.rect_filled(rect(640., 665., 1280., 110.), 0., C::from_black_alpha(146));
-                label(640., 659., 40., title, GOLD);
-            }
-            if cut.shot == Shot::Arena {
-                let t = (progress * 5.).clamp(0., 1.);
-                let dx = (1. - t).powi(3) * 440.;
-                let exit = ((progress - 0.78) * 5.).clamp(0., 1.).powi(2) * 390.;
-                for (i, &slot) in game.picks.iter().enumerate() {
-                    let sign = if i == 0 { -1. } else { 1. };
-                    let x = 640. + sign * (417. + dx + exit);
-                    let (id, crop) = game.art.face(&game.root, slot)?;
-                    let panel = rect(x, 316., 270., 202.);
-                    p.rect_filled(panel.expand(3. * s), 2., EDGE);
-                    p.image(id, panel, crop, C::WHITE);
-                    p.rect_filled(rect(x, 445., 276., 52.), 1., C::from_black_alpha(218));
-                    label(x, 444., 29., &game.names[slot], TEAM[i]);
-                }
-                let alpha = (t * (1. - exit / 390.) * 255.) as u8;
-                if alpha > 0 {
-                    p.rect_filled(rect(640., 347., 110., 77.), 5., C::from_black_alpha(alpha / 2));
-                    label(640., 343., 54., "VS", C::from_rgba_unmultiplied(255, 216, 134, alpha));
-                }
-            }
-            let hold = cut.holding(fight);
-            if let Shot::Victory(i) = cut.shot {
-                let score = match game.mode {
-                    Mode::TimeAttack => clock(game.series.elapsed),
-                    Mode::Survival => format!("{}  WINS", game.series.cleared),
-                    Mode::Team | Mode::VersusTeam => format!("TEAM {} WINS", i + 1),
-                    _ => String::new(),
-                };
-                label(640., 60., 25., &score, C::WHITE);
-                if game.new_record {
-                    label(640., 96., 21., "NEW RECORD", GOLD);
-                }
-            }
-            label(640., 698., 18., if hold { "START   CONTINUE" } else { "START   SKIP" }, C::WHITE);
-            let edge = if matches!(cut.shot, Shot::Victory(_)) { progress } else { progress.min(1. - progress) };
-            let fade = (1. - (edge * 16.).clamp(0., 1.)) * 150.;
-            p.rect_filled(screen, 0., C::from_black_alpha(fade as u8));
-            if game.paused {
-                label(640., 340., 56., "PAUSE", GOLD);
-            }
-            return Ok(());
-        }
         if fight.training {
             if !game.paused {
                 practice(p, screen, fight, &game.training, game.scene.as_ref().map(|scene| scene.effects.marks).unwrap_or_default());
             }
         } else {
-            let art = game.art.battle(&game.root)?;
-            battle(p, screen, fight, art, &game.series);
             if let Some(m) = &fight.mission {
                 let hint = if m.id == 0 {
                     format!("TRAINING      {}", ["A", "B", "K", "G", "A+G", "B+G", "CLEAR"][m.exercise.min(6)])
@@ -424,32 +494,6 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
             label(496., 628., 20., "Left / Right    Category       A    Reset       Start    Resume", C::WHITE);
         } else if game.paused {
             label(640., 340., 56., "PAUSE", GOLD)
-        } else if let Some(winner) = fight.result {
-            let msg = if winner == 2 {
-                "DRAW"
-            } else if fight.ring_out[1 - winner] {
-                "RING OUT"
-            } else if fight.time >= fight.time_limit() {
-                "TIME UP"
-            } else {
-                "K.O."
-            };
-            label(640., 324., 74., msg, GOLD);
-            if fight.match_over() {
-                let stage_done = winner == 0 && game.series.cleared == 7;
-                let msg = match game.mode {
-                    Mode::TimeAttack if stage_done => format!("CLEAR     {}", clock(game.series.elapsed)),
-                    Mode::Survival if winner == 1 => format!("SURVIVAL     {} WINS", game.series.cleared),
-                    Mode::Team | Mode::VersusTeam if game.series.remaining(1 - winner) == 1 => format!("TEAM {} WINS", winner + 1),
-                    Mode::Team | Mode::VersusTeam => "NEXT FIGHTER".into(),
-                    _ => format!("{} WINS", game.names[game.picks[winner]]),
-                };
-                label(640., 410., 33., &msg, C::WHITE);
-                if game.new_record {
-                    label(640., 458., 24., "NEW RECORD", GOLD);
-                }
-                label(640., 545., 24., "Press Start to continue", C::WHITE);
-            }
         }
         return Ok(());
     }
@@ -581,9 +625,7 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn clock_uses_supported_glyphs_and_whole_simulation_ticks() {
-        assert_eq!(super::clock(0), "00:00.00");
-        assert_eq!(super::clock(3599), "00:59.98");
-        assert_eq!(super::clock(3601), "01:00.01");
+    fn a_time_is_written_as_the_original_does() {
+        assert_eq!([0, 3599, 3601].map(super::time), ["0'00\"00", "0'59\"98", "1'00\"01"]);
     }
 }

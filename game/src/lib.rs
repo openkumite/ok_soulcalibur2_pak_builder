@@ -13,7 +13,6 @@ mod light;
 mod master;
 mod menu;
 mod performance;
-mod portrait;
 mod practice;
 mod replay;
 pub mod roster;
@@ -37,7 +36,7 @@ use kumite_sdk::{
 };
 use ok_pak_common::input::Pad;
 use ok_soulcalibur2_converter::{fighter_slot, FIGHTER_IDS};
-use performance::{Cut, Shot};
+use performance::{Cut, Shot, NUMBER};
 use std::path::{Path, PathBuf};
 
 const ROOT: &str = "assets";
@@ -161,6 +160,8 @@ struct Play {
     training: practice::Training,
     scene: Option<view::Scene>,
     cut: Option<Cut>,
+    /// The ticks a decided match has waited for a player.
+    waited: usize,
     select: view::Lineup,
     /// The place on the reel of arenas; whether it moved down last, and when.
     spot: usize,
@@ -286,6 +287,7 @@ impl Play {
             training: Default::default(),
             scene: None,
             cut: None,
+            waited: 0,
             select: view::Lineup::default(),
             spot: 1,
             rolled: (false, 0),
@@ -390,6 +392,9 @@ impl Play {
         let weapon = if self.mode == Mode::WeaponMaster { self.campaign.profile.weapon(self.picks[0]) } else { 0 };
         let mut fight = Fight::equipped(&self.root, self.picks, STAGES[self.stage], [weapon, 0])?;
         fight.training = self.mode == Mode::Practice;
+        if !fight.training {
+            (fight.call, fight.opening) = (true, rules::CALL);
+        }
         if fight.training {
             self.training = practice::Training::new(&fight);
         }
@@ -417,6 +422,7 @@ impl Play {
         // replacement bouts and Survival streaks moving.
         self.cut = if self.skip_intro || self.series.current != [0, 0] || (self.mode == Mode::Survival && self.series.cleared > 0) { None } else { Cut::opening(self.mode, self.tick) };
         self.announcer.reset();
+        self.waited = 0;
         self.voices = self.picks.map(|slot| voices::Bank::read(&self.root, slot));
         self.replay = Default::default();
         self.fight = Some(fight);
@@ -728,7 +734,11 @@ impl Play {
                 } else if confirm && self.replay.skip() {
                     return false;
                 } else if let (Some(cut), Some(fight)) = (self.cut, &self.fight) {
-                    if cut.holding(fight) {
+                    if matches!(cut.shot, Shot::Continue(_)) {
+                        // The same match again.
+                        self.series.life = [rules::LIFE; 2];
+                        return confirm && cut.tick > 20;
+                    } else if cut.holding(fight) {
                         if confirm {
                             return self.next_bout();
                         }
@@ -773,8 +783,9 @@ impl Play {
         let r = Sdk { aspect: size[0] / size[1] };
         let camera = if let (Some(fight), Some(scene)) = (&self.fight, &mut self.scene) {
             let (state, progress) = self.replay.current().map_or((fight, None), |(f, t)| (f, Some(t)));
-            let speech = self.cut.map_or(0., |c| voices::Bank::speech(&self.voices, c, state));
-            Some(scene.prepare(&r, state, self.cut, progress, speech)?)
+            let cut = self.cut.filter(|_| progress.is_none());
+            let speech = cut.map_or(0., |c| voices::Bank::speech(&self.voices, c, state));
+            Some(scene.prepare(&r, state, cut, progress, speech)?)
         } else {
             None
         };
@@ -825,7 +836,7 @@ pub fn assets_hash(root: &Path, key: &str, stage: Option<usize>, fighters: &[usi
     // Game revisions can share a Cargo version. Mix the simulation
     // revision into Versus, spectator and Cross-fight sessions so older
     // combat rules cannot enter the same match.
-    add(b"sc2-combat-v7");
+    add(b"sc2-combat-v8");
     add(key.as_bytes());
     if let Some(stage) = stage {
         add(&data::record(root, 3, if stage == 398 { 370 } else { stage })?);
@@ -845,20 +856,6 @@ pub fn assets_hash(root: &Path, key: &str, stage: Option<usize>, fighters: &[usi
     Ok(hash)
 }
 
-// The stage records and S BGM banks are arranged in families. The music
-// selection within a family is provisional until the event tables are mapped.
-pub fn battle_music(stage: usize) -> usize {
-    match stage {
-        20..=146 => 27 + (stage - 20) / 14,
-        160 => 37,
-        174 | 181 => 41,
-        194 | 201 => 42,
-        214..=235 => 43,
-        246..=316 => 44 + ((stage - 246) / 7) % 6,
-        328..=398 => 50 + ((stage - 328) / 7) % 5,
-        _ => 55,
-    }
-}
 impl Play {
     /// A key. True: a menu took it, and what is held with it.
     fn command(&mut self, side: usize, key: Key) -> Result<bool> {
@@ -900,7 +897,10 @@ impl Play {
                 match self.screen {
                     Screen::Title | Screen::Mode | Screen::Settings | Screen::Records => 1,
                     Screen::Master | Screen::TeamSize | Screen::Roster | Screen::Arena | Screen::Meeting => 2,
-                    Screen::Fight => battle_music(STAGES[self.stage]),
+                    Screen::Fight => {
+                        let destined = self.mode == Mode::Arcade && self.series.cleared == 6;
+                        soundtrack::battle(STAGES[self.stage], destined.then(|| FIGHTER_IDS[self.picks[1]]), self.mode == Mode::WeaponMaster)
+                    }
                 }
             };
             self.track.update(&self.root, id);
@@ -973,6 +973,38 @@ impl Play {
         if let Some(cut) = self.cut {
             voices::Bank::cut(&self.voices, cut, fight);
             self.cut = cut.step(fight);
+            match cut.shot {
+                Shot::Victory(i) if cut.tick == 24 => {
+                    let pcm = if self.mode.single() { self.announcer.outcome(Some(i == 0)) } else { voices::name(&self.root, self.picks[i], i) };
+                    if let Some(pcm) = pcm {
+                        kumite_sdk::voice(5, &pcm);
+                    }
+                }
+                Shot::Victory(_) if cut.tick == 74 && !self.mode.single() => {
+                    if let Some(pcm) = self.announcer.outcome(None) {
+                        kumite_sdk::voice(5, &pcm);
+                    }
+                }
+                Shot::Continue(_) if cut.tick % NUMBER == 0 => {
+                    if let Some(pcm) = self.announcer.number(9 - cut.tick / NUMBER) {
+                        kumite_sdk::voice(5, &pcm);
+                    }
+                }
+                _ => {}
+            }
+            if self.cut.is_none() && fight.match_over() {
+                return self.go_on();
+            }
+            if cut.holding(fight) {
+                self.waited += 1;
+                if !self.mode.versus() {
+                    return self.go_on();
+                }
+                if self.waited == 10 * NUMBER {
+                    self.leave();
+                    self.screen = Screen::Mode;
+                }
+            }
             return Ok(());
         }
         if self.mode == Mode::Watch || self.demo.as_ref().is_some_and(|d| d.cpu && !fight.training) {
@@ -984,7 +1016,7 @@ impl Play {
         if let Some(demo) = &mut self.demo {
             demo.play(&mut input);
         }
-        if fight.result.is_none() {
+        if fight.result.is_none() && fight.opening == 0 {
             self.series.elapsed = self.series.elapsed.saturating_add(1);
         }
         let before = fight.actors.each_ref().map(|p| (p.action, p.frame));
@@ -1022,16 +1054,31 @@ impl Play {
         if let Some(cue) = fight.impacts.iter().flatten().filter(|hit| hit.age == 0).map(|hit| voices::effect_index(hit, fight.time)).max() {
             self.cue = Some(cue);
         }
-        if !live
-            && fight.finished == 58
-            && fight.match_over()
-            && let Some(winner) = fight.result.filter(|&i| i < 2)
-            && (!self.mode.team() || self.series.remaining(1 - winner) == 1)
-            && (self.mode != Mode::Survival || winner != 0)
-        {
+        let done = !live && fight.finished == rules::HOLD;
+        let over = fight.match_over();
+        let winner = fight.result.filter(|&i| i < 2);
+        self.update_record();
+        if done && let Some(winner) = winner {
+            // (a team's next member and Survival's next opponent come at once)
+            if over && (self.mode.team() && self.series.remaining(1 - winner) > 1 || self.mode == Mode::Survival && winner == 0) {
+                return self.go_on();
+            }
             self.cut = Some(Cut::winner(winner, self.tick));
         }
-        self.update_record();
+        Ok(())
+    }
+    /// What follows a decided match by itself.
+    fn go_on(&mut self) -> Result<()> {
+        let lost = self.fight.as_ref().is_some_and(|f| f.result == Some(1));
+        if self.mode == Mode::Arcade && lost && self.waited < 2 {
+            // (so it is offered once)
+            self.waited = 2;
+            self.cut = Some(Cut { shot: Shot::Continue(0), tick: 0, take: 0 });
+            return Ok(());
+        }
+        if self.next_bout() {
+            self.meet()?;
+        }
         Ok(())
     }
 }
@@ -1369,6 +1416,36 @@ mod mode_tests {
         assert!(g.cut.unwrap().holding(g.fight.as_ref().unwrap()) && !g.paused);
         assert!(!g.choose(0, Key::Start));
         assert!(g.screen == Screen::Roster && g.cut.is_none());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OK_SC2"]
+    fn a_lost_arcade_match_can_be_continued_until_the_count_ends() -> Result<()> {
+        engine();
+        for goes_on in [true, false] {
+            let mut g = game(Mode::Arcade)?;
+            g.choose(0, Key::Start);
+            load(&mut g)?;
+            let opponent = g.picks[1];
+            assert_eq!(g.fight.as_ref().unwrap().opening, rules::CALL);
+            result(&mut g, 1, 10);
+            let until = |g: &mut Play, there: &dyn Fn(&Play) -> bool| {
+                (0..5000).any(|_| {
+                    g.replay.skip();
+                    g.advance(Default::default()).unwrap();
+                    there(g)
+                })
+            };
+            assert!(until(&mut g, &|g| matches!(g.cut, Some(Cut { shot: Shot::Continue(0), tick: 30, .. }))));
+            if goes_on {
+                assert!(g.choose(0, Key::Start));
+                assert_eq!((g.picks[1], g.series.cleared, g.series.finished), (opponent, 0, None));
+            } else {
+                assert!(until(&mut g, &|g| matches!(g.cut, Some(Cut { shot: Shot::Over(0), .. }))));
+                assert!(until(&mut g, &|g| g.screen == Screen::Roster) && g.fight.is_none());
+            }
+        }
         Ok(())
     }
 

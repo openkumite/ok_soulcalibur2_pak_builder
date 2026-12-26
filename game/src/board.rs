@@ -26,9 +26,38 @@ pub fn flat(r: u8, g: u8, b: u8, a: u8) -> C {
     C::from_rgba_unmultiplied(r, g, b, (u32::from(a) * 255 / 0x80).min(255) as u8)
 }
 
+/// Colourings of the letters: white, red, slate, rose, gold and orange, and the names' gold.
+pub const WHITE: usize = 0;
+pub const RED: usize = 2;
+pub const SLATE: usize = 8;
+pub const ROSE: usize = 10;
+pub const GOLDEN: usize = 14;
+pub const ORANGE: usize = 15;
+const GOLD: usize = 16;
+/// How letters are drawn. `add`: as light.
+#[derive(Clone, Copy)]
+pub struct Style {
+    pub face: usize,
+    pub scale: [f32; 2],
+    pub ink: usize,
+    pub color: C,
+    pub add: bool,
+}
+/// A message in the middle: `y` its center, `grow` per tick, `stretch` how much wider still it comes in, `drift` how far it
+/// goes down as it grows.
+#[derive(Clone, Copy, Default)]
+pub struct Shout {
+    pub y: f32,
+    pub ink: usize,
+    pub grow: f32,
+    pub stretch: f32,
+    pub drift: f32,
+}
+
 pub struct Letters {
-    sheet: Texture,
-    gold: Texture,
+    tables: Vec<u8>,
+    /// By colouring, the last being the names' gold.
+    inks: [std::cell::OnceCell<Option<Texture>>; GOLD + 1],
     buttons: Texture,
     faces: [Face; 3],
     names: Vec<String>,
@@ -40,20 +69,22 @@ impl Letters {
         let fonts = font::read(&tables).map_err(|e| kumite_sdk::log(&format!("letters: {e:#}"))).ok()?;
         let (w, h, buttons) = &fonts.buttons;
         let names = FIGHTER_IDS.iter().map(|&id| name(&tables, id as usize).unwrap_or_default()).collect();
-        let mut gold = font::sheet(&tables, 14).ok()?;
-        // (the names' tint, brighter than the whole)
-        for texel in gold.as_chunks_mut::<4>().0 {
-            for c in &mut texel[..2] {
-                *c = (u32::from(*c) * 0x99 / 0x80).min(255) as u8;
+        Some(Self { inks: Default::default(), buttons: Texture::new([*w, *h], true, buttons), faces: fonts.faces, names, tables })
+    }
+    fn ink(&self, ink: usize) -> Option<&Texture> {
+        let sheet = || {
+            let mut sheet = font::sheet(&self.tables, if ink == GOLD { 14 } else { ink }).ok()?;
+            if ink == GOLD {
+                // (the names' tint, brighter than the whole)
+                for texel in sheet.as_chunks_mut::<4>().0 {
+                    for c in &mut texel[..2] {
+                        *c = (u32::from(*c) * 0x99 / 0x80).min(255) as u8;
+                    }
+                }
             }
-        }
-        Some(Self {
-            gold: Texture::new(font::SHEET_SIZE, true, &gold),
-            sheet: Texture::new(font::SHEET_SIZE, true, &fonts.sheet),
-            buttons: Texture::new([*w, *h], true, buttons),
-            faces: fonts.faces,
-            names,
-        })
+            Some(Texture::new(font::SHEET_SIZE, true, &sheet))
+        };
+        self.inks[ink].get_or_init(sheet).as_ref()
     }
 }
 fn name(tables: &[u8], id: usize) -> Option<String> {
@@ -63,7 +94,7 @@ fn name(tables: &[u8], id: usize) -> Option<String> {
     Some(std::str::from_utf8(&text[..text.iter().position(|&b| b == 0)?]).ok()?.to_owned())
 }
 
-/// A letter (`\u{1}` and `\u{3}`: the arrows right and left, `\u{2}`: the title's numeral, `\u{4}`: no limit), or how far `$l`, `$r`, `$u` and `$d` move the pen.
+/// A letter (`\u{1}` and `\u{3}`: the arrows right and left, `\u{2}`: the title's numeral, `\u{4}`: no limit, `\u{5}`: a note), or how far `$l`, `$r`, `$u` and `$d` move the pen.
 #[derive(Debug, PartialEq)]
 enum Step {
     Letter(u8),
@@ -89,6 +120,7 @@ fn steps(text: &str) -> Vec<Step> {
                 match b[i] {
                     1 => &[0x96],
                     3 => &[0x94],
+                    5 => &[0xb5],
                     4 => &[0x90, 0x91][..],
                     _ => &b[i..=i],
                 }
@@ -110,7 +142,9 @@ pub struct Board<'a> {
 }
 impl<'a> Board<'a> {
     pub fn new(p: &'a Painter, art: &'a mut Art, root: &'a Path) -> Self {
-        let screen = p.screen;
+        Self::within(p, art, root, p.screen)
+    }
+    pub fn within(p: &'a Painter, art: &'a mut Art, root: &'a Path, screen: Rect) -> Self {
         let height = screen.height().min(screen.width() * 0.75);
         art.write(root);
         let origin = screen.center() - vec2(height * 4. / 3., height) * 0.5;
@@ -155,6 +189,14 @@ impl<'a> Board<'a> {
         let [a, b, c, d] = [area.left_top(), area.right_top(), area.right_bottom(), area.left_bottom()];
         self.p.quad(id, if across { [a, b, c, d] } else { [a, d, c, b] }, uv, color);
     }
+    /// `color` coming from nothing at the left to whole at the right; backwards with the sides swapped.
+    pub fn dim(&self, [x, y, right, bottom]: [f32; 4], color: C) {
+        for i in 0..16 {
+            let at = |i: i32| x + (right - x) * i as f32 / 16.;
+            let (a, b) = (at(i), at(i + 1));
+            self.fill([a.min(b), y, a.max(b), bottom], color.gamma_multiply((i as f32 + 0.5) / 16.));
+        }
+    }
     /// The window of the original's boxes: white edge, black to dark blue.
     pub fn window(&mut self, [x, y, right, bottom]: [f32; 4]) {
         self.fill([x - 1., y - 1., right + 2., bottom + 2.], flat(0x66, 0x66, 0x66, 0x33));
@@ -184,31 +226,86 @@ impl<'a> Board<'a> {
     }
     /// `x`: the line's left, center or right (`across` -1, 0, 1); `y`: its letters' top.
     pub fn text(&self, face: usize, across: i8, at: [f32; 2], scale: f32, color: C, text: &str) {
-        self.write(face, across, at, scale, color, text, false);
+        self.write(across, at, Style { face, scale: [scale; 2], ink: WHITE, color, add: false }, text);
     }
-    fn write(&self, face: usize, across: i8, [x, y]: [f32; 2], scale: f32, color: C, text: &str, gold: bool) {
-        let Some(l) = self.art.letters() else {
+    pub fn write(&self, across: i8, [x, y]: [f32; 2], style: Style, text: &str) {
+        let Style { face, scale: [sx, sy], ink, color, add } = style;
+        let Some((l, sheet)) = self.art.letters().and_then(|l| Some((l, l.ink(ink)?))) else {
             let align = [Align2::LEFT_TOP, Align2::CENTER_TOP, Align2::RIGHT_TOP][(across + 1) as usize];
-            self.p.text(self.rect([x, y, x, y]).min, align, plain(text), FontId::proportional(size(face, scale) * self.scale[1]), color);
+            let shade = match ink {
+                RED => tone(0x70, 0x18, 0x18, 0x80),
+                SLATE => tone(0x58, 0x62, 0x78, 0x80),
+                ROSE => tone(0x68, 0x48, 0x48, 0x80),
+                GOLDEN | GOLD => tone(0x80, 0x6c, 0x43, 0x80),
+                ORANGE => tone(0x78, 0x40, 0x20, 0x80),
+                _ => color,
+            };
+            let shade = if ink == WHITE { color } else { shade.gamma_multiply(f32::from(color.a()) / 255.) };
+            self.p.text(self.rect([x, y, x, y]).min, align, plain(text), FontId::proportional(size(face, sy) * self.scale[1]), shade);
             return;
         };
-        let width = self.width(face, scale, text);
+        let width = self.width(face, sx, text);
         let (mut x, mut y) = (x - width * f32::from(across + 1) * 0.5, y);
         let Face { cell: [w, h], glyphs } = &l.faces[face];
         let (w, h) = (f32::from(*w), f32::from(*h));
         for step in steps(text) {
             match step {
-                Step::Move(dx, dy) => (x, y) = (x + dx * scale, y + dy * scale),
+                Step::Move(dx, dy) => (x, y) = (x + dx * sx, y + dy * sy),
                 Step::Letter(b) => {
                     let g = &glyphs[b as usize];
                     if let Some([u, v]) = g.at {
-                        let left = x - f32::from(g.left) * scale;
+                        let left = x - f32::from(g.left) * sx;
                         let [u, v] = [u, v].map(f32::from);
-                        self.p.image(if gold { &l.gold } else { &l.sheet }.id(), self.rect([left, y, left + w * scale, y + h * scale]), part(font::SHEET_SIZE, [u, v, u + w, v + h]), color);
+                        let (to, from) = (self.rect([left, y, left + w * sx, y + h * sy]), part(font::SHEET_SIZE, [u, v, u + w, v + h]));
+                        if add {
+                            self.p.light(sheet.id(), to, from, color);
+                        } else {
+                            self.p.image(sheet.id(), to, from, color);
+                        }
                     }
-                    x += f32::from(g.width) * scale;
+                    x += f32::from(g.width) * sx;
                 }
             }
+        }
+    }
+    /// Letters of the small or middle face as wide as each other, as the game writes them in a match.
+    pub fn spaced(&self, face: usize, across: i8, [x, y]: [f32; 2], text: &str) {
+        let Some((l, sheet)) = self.art.letters().and_then(|l| Some((l, l.ink(WHITE)?))) else {
+            return self.text(face, across, [x, y], 1., C::WHITE, text);
+        };
+        let Face { cell: [w, h], glyphs } = &l.faces[face];
+        let [w, h] = [w, h].map(|v| f32::from(*v));
+        let left = x - text.len() as f32 * (w - 1.) * f32::from(across + 1) * 0.5;
+        for (i, b) in text.bytes().enumerate() {
+            if let Some([u, v]) = glyphs[b as usize].at.map(|at| at.map(f32::from)) {
+                let x = left + i as f32 * (w - 1.);
+                self.p.image(sheet.id(), self.rect([x, y, x + w, y + h]), part(font::SHEET_SIZE, [u, v, u + w, v + h]), C::WHITE);
+            }
+        }
+    }
+    /// A message `age` ticks after it came and, once it leaves, `gone` ticks after that.
+    pub fn shout(&self, text: &str, s: Shout, age: f32, gone: f32) {
+        if age <= 0. || gone >= 12. {
+            return;
+        }
+        let wave = |turns: f32| 1. + (turns * std::f32::consts::TAU).sin();
+        let draw = |scale: [f32; 2], y: f32, alpha: f32, add: bool| {
+            let style = Style { face: TITLE, scale, ink: s.ink, color: C::WHITE.gamma_multiply(alpha), add };
+            self.write(0, [320., y - 22. * scale[1]], style, text);
+        };
+        let (near, solid) = ((age / 12.).min(1.), ((age - 12.) / 20.).clamp(0., 1.));
+        let grown = 4. * (s.grow * (age - 12.)).clamp(0., 0.03);
+        if gone > 0. {
+            let more = grown + 2. * wave(0.75 + gone / 48.);
+            draw([1. + more; 2], s.y + s.drift * more, wave(0.5 + gone / 48.), true);
+            return;
+        }
+        if solid < 1. {
+            let (far, swell) = (1. - near, 1. + 0.25 * wave(0.75 + 0.25 * solid));
+            draw([far * (4. + s.stretch) + swell, far * 4. + swell], s.y, near * (1. - solid), true);
+        }
+        if solid > 0. {
+            draw([1. + grown; 2], s.y + s.drift * grown, solid, false);
         }
     }
     /// Lines of the small letters.
@@ -221,15 +318,14 @@ impl<'a> Board<'a> {
     pub fn fitting(&self, fighter: usize, fallback: &str, scale: f32, width: f32) -> f32 {
         scale.min(width / self.width(TITLE, 1., self.written(fighter, fallback)))
     }
-    fn written<'s>(&'s self, fighter: usize, fallback: &'s str) -> &'s str {
+    pub fn written<'s>(&'s self, fighter: usize, fallback: &'s str) -> &'s str {
         self.art.letters().and_then(|l| l.names.get(fighter)).filter(|n| !n.is_empty()).map_or(fallback, String::as_str)
     }
     /// A fighter's name in the title letters, gold on its shadow.
     pub fn name(&self, across: i8, [x, y]: [f32; 2], scale: f32, fighter: usize, fallback: &str) {
         let text = self.written(fighter, fallback);
         self.text(TITLE, across, [x + 3., y + 4.], scale, tone(0x19, 0x19, 0, 0x6c), text);
-        let color = if self.art.letters().is_some() { C::WHITE } else { tone(0x80, 0x6c, 0x43, 0x80) };
-        self.write(TITLE, across, [x, y], scale, color, text, true);
+        self.write(across, [x, y], Style { face: TITLE, scale: [scale; 2], ink: GOLD, color: C::WHITE, add: false }, text);
     }
     /// A button of the pad (0 square, 1 triangle, 2 cross).
     pub fn button(&self, which: usize, [x, y]: [f32; 2]) {
@@ -260,6 +356,7 @@ fn plain(text: &str) -> String {
             Step::Letter(0x94) => Some('‹'),
             Step::Letter(0x90) => Some('∞'),
             Step::Letter(0x91) => None,
+            Step::Letter(0xb5) => Some('♪'),
             Step::Letter(2) => Some('Ⅱ'),
             Step::Letter(b) => Some(char::from(*b)),
             Step::Move(..) => None,
