@@ -3,8 +3,9 @@
 use super::{chapter, number, FIGHTER_IDS, LIFE, PLACES};
 use anyhow::{ensure, Context, Result};
 
-pub const WIDTH: usize = 6;
-pub const CELLS: usize = WIDTH * 10;
+/// A dungeon's rooms are told column by column, each from its foot up.
+pub const HEIGHT: usize = 6;
+pub const CELLS: usize = 10 * HEIGHT;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Battle {
@@ -60,16 +61,20 @@ impl Dungeon {
         if cell >= CELLS || dx.unsigned_abs().saturating_add(dy.unsigned_abs()) != 1 {
             return None;
         }
-        let x = (cell % WIDTH).checked_add_signed(dx as isize)?;
-        let y = (cell / WIDTH).checked_add_signed(dy as isize)?;
-        let target = y * WIDTH + x;
-        (x < WIDTH && self.rooms.get(target)?.is_some()).then_some(target)
+        let x = (cell / HEIGHT).checked_add_signed(dx as isize)?;
+        let y = (cell % HEIGHT).checked_add_signed(-dy as isize)?;
+        let target = x * HEIGHT + y;
+        (y < HEIGHT && self.rooms.get(target)?.is_some()).then_some(target)
     }
 }
 pub struct Mission {
     pub weapon_prize: Option<(usize, usize)>,
     pub encounter: Encounter,
     pub dungeon: Option<Box<Dungeon>>,
+    /// The arena and its variant, by the numbers of the maps' pictures.
+    pub arena: [u8; 2],
+    /// The corner of its window on the area's map.
+    pub window: [f32; 2],
 }
 fn half(row: &[u8], offset: usize) -> usize {
     u16::from_le_bytes([row[offset], row[offset + 1]]) as usize
@@ -152,7 +157,7 @@ pub(super) fn read(parts: &[&[u8]]) -> Result<Vec<Mission>> {
             ensure!(!battles.is_empty(), "missing mission battle");
             let dungeon = if matches!(r[18], 15 | 16) { Some(Box::new(rooms.dungeon(r[19] as usize)?)) } else { None };
             let encounter = Encounter { battles, stage: stage(r[18], r[19]), gold: half(r, 20) as u32, xp: half(r, 22) as u32 };
-            out.push(Mission { encounter, dungeon, weapon_prize: super::shop::prize(half(r, 24)) });
+            out.push(Mission { encounter, dungeon, arena: [r[18], r[19]], window: [half(r, 26) as f32, half(r, 28) as f32], weapon_prize: super::shop::prize(half(r, 24)) });
         }
     }
     Ok(out)

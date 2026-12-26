@@ -1,5 +1,6 @@
 //! Soulcalibur II as a game pak: menus, modes, cinematics, matches and their picture. The match's rules are
 //! `crate::rules`; the disc's data is the pak's `assets`.
+mod atlas;
 mod board;
 mod cinema;
 mod cloth;
@@ -341,8 +342,13 @@ impl Play {
                 } else {
                     game.mission_opponent();
                 }
-            } else if !flag("--select") {
-                game.screen = Screen::Master;
+            } else {
+                if flag("--select") {
+                    game.campaign.profile.hero = None;
+                } else {
+                    game.campaign.profile.hero.get_or_insert((game.picks[0] as u8, game.outfits[0] as u8));
+                }
+                game.master_home();
             }
         }
         if opt("--frames").is_some() {
@@ -452,9 +458,13 @@ impl Play {
         self.voices = Default::default();
         self.pause = None;
         self.ready = [false; 2];
-        self.roster();
         self.series = Series::default();
         self.new_record = false;
+        if self.mode == Mode::WeaponMaster {
+            self.master_home();
+        } else {
+            self.roster();
+        }
     }
     fn available(&self, id: usize) -> bool {
         roster::available(id, self.unlock_all) || self.campaign.profile.unlocked(id)
@@ -477,7 +487,12 @@ impl Play {
         self.series = Series::default();
         self.default_second_outfit();
         self.team_size = self.team_size.min(self.mode.max_team());
-        self.roster();
+        if self.mode == Mode::WeaponMaster {
+            (self.campaign.run, self.campaign.world) = (None, true);
+            self.master_home();
+        } else {
+            self.roster();
+        }
     }
     // Selecting a mode in the menu can change the default even if
     // neither player moved their cursor. Keep explicit player choices.
@@ -656,13 +671,6 @@ impl Play {
                             self.ready[seat] = true;
                         }
                         self.name = voices::name(&self.root, chosen, seat);
-                        if self.mode == Mode::WeaponMaster {
-                            self.campaign.shop = false;
-                            self.campaign.run = None;
-                            self.campaign.message.clear();
-                            self.screen = Screen::Master;
-                            return false;
-                        }
                         if self.mode.single() && self.ready[0] {
                             let hero = Pick { fighter: self.picks[0], outfit: self.outfits[0] };
                             self.series.enter(self.mode, self.variant, hero, kumite_sdk::now());
@@ -956,7 +964,11 @@ impl Play {
             return Ok(());
         }
         let pads = if taken || self.pause.is_some() { [0; 2] } else { [input.pads[0], input.pads[1]] };
-        self.advance(pads.map(pad))?;
+        if self.screen == Screen::Master {
+            self.master_tick();
+        } else {
+            self.advance(pads.map(pad))?;
+        }
         if let Some(name) = self.name.take() {
             kumite_sdk::voice(4, &name);
         }
@@ -1165,6 +1177,7 @@ kumite_sdk::game!(Soulcalibur);
 #[cfg(test)]
 mod mode_tests {
     use super::*;
+    use crate::master::View;
     use crate::rules::LIFE;
     use kumite_sdk::Call;
 
@@ -1247,29 +1260,32 @@ mod mode_tests {
     fn weapon_master_dungeon_and_team_carryover() -> Result<()> {
         let mut g = game(Mode::WeaponMaster)?;
         g.campaign.profile = Default::default();
-        g.choose(0, Key::Start);
         g.campaign.index = 5;
+        g.campaign.view = View::Mission(0);
         assert!(!g.choose(0, Key::Start));
         assert_eq!(g.campaign.run.as_ref().unwrap().position, 15);
         assert!(!g.choose(0, Key::Start));
-        g.choose(0, Key::Down);
+        g.choose(0, Key::Right);
         assert!(g.choose(0, Key::Start));
         load(&mut g)?;
         assert_eq!(g.picks[1], 2);
         result(&mut g, 0, 100);
         assert!(!g.next_bout());
+        assert!(g.campaign.view == View::Dungeon);
         assert_eq!(g.campaign.run.as_ref().unwrap().position, 21);
         assert!(!g.campaign.profile.done(5));
-        g.choose(0, Key::Up);
+        g.choose(0, Key::Left);
         assert_eq!(g.campaign.run.as_ref().unwrap().position, 15);
-        g.choose(0, Key::Down);
-        g.choose(0, Key::Down);
+        g.choose(0, Key::Right);
+        g.choose(0, Key::Right);
         assert!(g.choose(0, Key::Start));
         load(&mut g)?;
         assert_eq!(g.fight.as_ref().unwrap().actors[0].life, 100);
         result(&mut g, 1, 50);
         assert!(!g.next_bout());
         assert!(g.campaign.run.is_none() && !g.campaign.profile.done(5));
+        assert!(g.campaign.view == View::Result(0) && g.campaign.profile.record(5) == [0, 1]);
+        g.campaign.view = View::Mission(0);
         g.campaign.index = 12;
         assert!(g.choose(0, Key::Start));
         load(&mut g)?;
@@ -1288,21 +1304,54 @@ mod mode_tests {
         let mut g = game(Mode::WeaponMaster)?;
         g.campaign.profile = Default::default();
         g.campaign.index = 0;
-        g.choose(0, Key::Start);
-        assert!(g.screen == Screen::Master);
+        g.master_home();
+        assert!(matches!(g.campaign.view, View::Heroes(_)));
+        g.choose(0, Key::Button(2));
         let hero = g.picks[0];
-        g.choose(0, Key::Button(0));
-        assert!(g.campaign.shop);
+        // the first chapter is told, then its map comes
+        assert!(g.campaign.view == View::Card);
+        for _ in 0..3 {
+            g.choose(0, Key::Button(2));
+        }
+        assert!(g.campaign.view == View::Area);
+        g.choose(0, Key::Start);
+        g.choose(0, Key::Up);
+        g.choose(0, Key::Up);
+        assert!(g.campaign.view == View::Menu(3));
+        g.choose(0, Key::Button(2));
         g.choose(0, Key::Down);
-        assert_eq!(g.campaign.item, 1);
-        g.choose(0, Key::Back);
-        assert!(g.choose(0, Key::Start));
+        // (nothing can be paid for yet)
+        g.choose(0, Key::Button(2));
+        assert!(g.campaign.view == View::Shop(1, None));
+        g.campaign.profile.gold = 100_000;
+        let (slot, item, price) = g.stock()[1];
+        g.choose(0, Key::Button(2));
+        g.choose(0, Key::Up);
+        g.choose(0, Key::Button(2));
+        assert!(g.campaign.profile.owned(slot, item) && g.campaign.profile.gold == 100_000 - price);
+        for _ in 0..3 {
+            g.choose(0, Key::Back);
+        }
+        assert!(g.campaign.view == View::Area);
+        g.choose(0, Key::Button(2));
+        assert!(g.campaign.view == View::Mission(0));
+        assert!(g.choose(0, Key::Button(2)));
         load(&mut g)?;
         assert_eq!(g.fight.as_ref().unwrap().mission.as_ref().unwrap().id, 0);
         result(&mut g, 1, 40);
         assert!(!g.next_bout());
         assert!(g.screen == Screen::Master && !g.campaign.profile.done(0));
         assert_eq!(g.picks[0], hero);
+        // a won one opens the next stage and its road
+        g.tick += 100;
+        g.choose(0, Key::Button(2));
+        assert!(g.campaign.view == View::Area);
+        g.choose(0, Key::Button(2));
+        assert!(g.choose(0, Key::Button(2)));
+        load(&mut g)?;
+        result(&mut g, 0, 40);
+        assert!(!g.next_bout());
+        assert!(g.campaign.profile.done(0) && !g.campaign.news.is_empty());
         Ok(())
     }
     #[test]

@@ -5,7 +5,7 @@ use super::{
     voices::{called, Call},
     Mode, Play, Screen, Series,
 };
-use crate::rules::{data::Level, Fight, Impact, CALL, LIFE, STAGES};
+use crate::rules::{data::Level, Fight, Impact, CALL, STAGES};
 use anyhow::{Context, Result};
 use kumite_sdk::ui::{pos2, vec2, Align2, Color32 as C, FontId, Painter, Pos2, Rect, Texture, TextureId};
 use ok_soulcalibur2_converter::{archive::sections, texture};
@@ -77,9 +77,7 @@ impl Art {
     }
 }
 const GOLD: C = C::from_rgb(255, 216, 134);
-const EDGE: C = C::from_rgb(167, 117, 56);
 const INK: C = C::from_rgb(13, 17, 31);
-const TEAM: [C; 2] = [C::from_rgb(125, 209, 255), C::from_rgb(255, 124, 95)];
 fn text(p: &Painter, center: Pos2, size: f32, msg: &str, color: C) {
     let font = FontId::proportional(size);
     p.text(center + vec2(1.5, 1.5), Align2::CENTER_CENTER, msg, font, C::from_black_alpha(color.a()));
@@ -319,6 +317,7 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
         return Ok(());
     }
     match game.screen {
+        Screen::Master => return super::atlas::paint(game, p),
         Screen::Mode => return menu::mode(game, p),
         Screen::Settings => return menu::settings(game, p),
         Screen::Records => return menu::records(game, p),
@@ -336,7 +335,6 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
     let s = (w / 1280.).min(screen.height() / 720.);
     let center = screen.center();
     let at = |x: f32, y: f32| center + vec2(x - 640., y - 360.) * s;
-    let rect = |x, y, w, h| Rect::from_center_size(at(x, y), vec2(w, h) * s);
     let label = |x, y, sz, m: &str, col| text(p, at(x, y), sz * s, m, col);
     let uv = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
     let mut art = std::mem::take(&mut game.art);
@@ -426,106 +424,6 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
         }
         let image = game.art.image(&game.root, 20)?;
         p.image(image, screen, uv, C::WHITE);
-    }
-    match game.screen {
-        Screen::Master => {
-            use crate::rules::master::{chapter, number, offer, PLACES};
-            let c = &game.campaign;
-            let hero = game.picks[0];
-            let profile = &c.profile;
-            let id = c.index;
-            let n = chapter(id);
-            let gold = profile.gold;
-            let items = &c.book.weapons[hero];
-            p.rect_filled(rect(640., 360., 1056., 650.), 4., C::from_black_alpha(197));
-            label(640., 85., 38., if c.shop { "WEAPON SHOP" } else { "WEAPON MASTER" }, GOLD);
-            label(640., 138., 23., &format!("{}       LV {}       {} EXP       {} GOLD", game.names[hero], profile.level(), profile.xp, gold), C::WHITE);
-            if c.shop {
-                for (i, item) in items.iter().enumerate() {
-                    let x = 403. + 474. * (i / 6) as f32;
-                    let y = 211. + 56. * (i % 6) as f32;
-                    let status = if i == profile.weapon(hero) {
-                        "EQUIPPED".into()
-                    } else if profile.owned(hero, i) {
-                        "OWNED".into()
-                    } else if let Some(price) = offer(id, hero, i) {
-                        format!("{price} G")
-                    } else {
-                        "NOT SOLD HERE".into()
-                    };
-                    let selected = c.item == i;
-                    p.rect_filled(rect(x, y, 458., 53.), 2., if selected { C::from_rgb(38, 75, 132) } else { EDGE });
-                    label(x, y - 11., if item.len() > 34 { 14. } else { 18. }, item, if selected { GOLD } else { C::WHITE });
-                    label(x, y + 11., 15., &status, GOLD);
-                }
-                label(640., 636., 20., "START    BUY / EQUIP           BACK    RETURN", C::WHITE);
-            } else if let (Some(run), Some(dungeon)) = (&c.run, &c.book.missions[id].dungeon) {
-                use crate::rules::master::WIDTH;
-                let point = |i: usize| (308. + (i % WIDTH) as f32 * 47., 193. + (i / WIDTH) as f32 * 38.);
-                for (i, room) in dungeon.rooms.iter().enumerate() {
-                    if room.is_none() {
-                        continue;
-                    }
-                    let (x, y) = point(i);
-                    if dungeon.neighbor(i, 1, 0).is_some() {
-                        p.rect_filled(rect(x + 23.5, y, 47., 4.), 0., EDGE);
-                    }
-                    if dungeon.neighbor(i, 0, 1).is_some() {
-                        p.rect_filled(rect(x, y + 19., 4., 38.), 0., EDGE);
-                    }
-                }
-                for (i, room) in dungeon.rooms.iter().enumerate() {
-                    if room.is_none() {
-                        continue;
-                    }
-                    let (x, y) = point(i);
-                    let cleared = run.visited & (1 << i) != 0;
-                    let (color, mark) = if run.position == i {
-                        (TEAM[0], "P1")
-                    } else if dungeon.boss == i {
-                        (TEAM[1], "B")
-                    } else if cleared {
-                        (C::from_rgb(33, 107, 89), "·")
-                    } else {
-                        (EDGE, "?")
-                    };
-                    if run.cursor == i {
-                        p.rect_filled(rect(x, y, 41., 35.), 3., GOLD);
-                    }
-                    p.rect_filled(rect(x, y, 35., 29.), 2., color);
-                    label(x, y, 16., mark, C::WHITE);
-                }
-                label(851., 214., 26., &c.book.map[16 + id % PLACES], GOLD);
-                label(851., 266., 21., &format!("LIFE  {}%       ROOMS  {}", 100 * c.life / LIFE, run.visited.count_ones() - 1), C::WHITE);
-                label(851., 301., 20., &format!("{} EXP      {} GOLD", run.xp, run.gold), C::WHITE);
-                label(851., 377., 20., "B   BOSS        ?   UNEXPLORED", GOLD);
-                if run.position != run.cursor {
-                    let b = c.encounter().battles[0];
-                    let slot = b.opponent(hero, id * 7 + run.cursor);
-                    label(851., 452., 28., &game.names[slot], C::WHITE);
-                    label(851., 488., 19., &format!("{} BATTLES", c.encounter().battles.len()), GOLD);
-                } else {
-                    label(851., 452., 19., "CHOOSE AN ADJACENT ROOM", C::WHITE);
-                }
-                label(640., 636., 20., "D-PAD    MOVE         START    FIGHT         BACK    LEAVE DUNGEON", C::WHITE);
-            } else {
-                let prefix = if id >= PLACES { "EXTRA MISSION" } else { "MISSION" };
-                label(640., 199., 26., &format!("{}    ·    {}", c.book.map[n], c.book.titles[n]), GOLD);
-                label(640., 246., 18., &format!("{prefix}   {}     ·     {}", number(id), if profile.done(id) { "CLEARED" } else { "AVAILABLE" }), C::WHITE);
-                label(640., 295., 34., &format!("‹    {}    ›", c.book.map[16 + id % PLACES]), GOLD);
-                p.paragraph(at(640., 386.), c.book.objectives[id].clone(), 23. * s, 827. * s, C::WHITE);
-                if let Some(name) = items.get(profile.weapon(hero)) {
-                    label(640., 484., 20., &format!("EQUIPPED    {name}"), GOLD);
-                }
-                let completed = (0..2 * PLACES).filter(|&i| profile.done(i)).count();
-                label(640., 528., 20., &format!("{completed} / {}   MISSIONS COMPLETE", 2 * PLACES), C::WHITE);
-                let hint =
-                    if c.book.missions[id].dungeon.is_some() { "START    ENTER DUNGEON         A    SHOP         BACK    FIGHTER" } else { "START    FIGHT         A    SHOP         BACK    FIGHTER" };
-                label(640., 636., 20., hint, C::WHITE);
-            }
-            label(640., 580., 20., &c.message, GOLD);
-        }
-        Screen::Title | Screen::Mode | Screen::Settings | Screen::Records | Screen::Roster | Screen::Arena | Screen::Meeting | Screen::Fight => {}
     }
     Ok(())
 }

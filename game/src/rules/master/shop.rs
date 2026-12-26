@@ -4,11 +4,18 @@
 use super::{chapter, COUNT};
 
 const SHOP_SLOTS: [usize; 19] = [13, 14, 17, 15, 0, 2, 4, 10, 11, 6, 7, 8, 3, 16, 23, 5, 1, 9, 12];
+/// The fighters of the campaign, as its Character Select has them.
+pub const HEROES: [usize; 20] = [13, 14, 15, 17, 0, 2, 4, 10, 7, 8, 3, 11, 6, 23, 16, 5, 1, 9, 12, 18];
 const PRICES: [u32; 10] = [600, 900, 1200, 1600, 2200, 3000, 4000, 7800, 9800, 12500];
 
 pub(super) fn prize(id: usize) -> Option<(usize, usize)> {
     let offset = id.checked_sub(88)?;
     Some((*SHOP_SLOTS.get(offset / 10)?, 2 + offset % 10))
+}
+
+/// What a chapter sells, the cheapest first: fighter, weapon and price.
+pub fn stock(location: usize) -> Vec<(usize, usize, u32)> {
+    (2..12).flat_map(|item| SHOP_SLOTS.map(|slot| (slot, item))).filter_map(|(slot, item)| Some((slot, item, offer(location, slot, item)?))).collect()
 }
 
 /// A chapter sells a common tier plus selected weapons from nearby tiers.

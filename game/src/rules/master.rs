@@ -6,10 +6,12 @@ use ok_soulcalibur2_converter::{archive::sections, FIGHTER_IDS};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+mod atlas;
 mod shop;
 mod tables;
-pub use shop::offer;
-pub use tables::{Battle, Dungeon, Encounter, Mission, CELLS, WIDTH};
+pub use atlas::{road, Atlas};
+pub use shop::{offer, stock, HEROES};
+pub use tables::{Battle, Dungeon, Encounter, Mission, CELLS, HEIGHT};
 
 pub const PLACES: usize = 58;
 pub const COUNT: usize = PLACES * 2;
@@ -18,39 +20,52 @@ const START: [usize; 16] = [0, 3, 6, 10, 15, 17, 23, 26, 32, 36, 39, 40, 44, 47,
 pub fn chapter(index: usize) -> usize {
     START.partition_point(|&first| first <= index % PLACES) - 1
 }
+pub fn stages(chapter: usize) -> std::ops::Range<usize> {
+    START[chapter]..START.get(chapter + 1).copied().unwrap_or(PLACES)
+}
 pub fn number(index: usize) -> usize {
     index % PLACES - START[chapter(index)] + 1
 }
 
+/// Texts as they are written, with their line breaks and colours (`#1`).
 fn strings(data: &[u8], expected: usize) -> Result<Vec<String>> {
+    (0..expected).map(|i| Ok(pages(data, expected, i, 1)?.remove(0))).collect()
+}
+/// A text and up to `most - 1` of those that follow it as further pages.
+fn pages(data: &[u8], expected: usize, i: usize, most: usize) -> Result<Vec<String>> {
     let word = |i: usize| -> Result<usize> { Ok(u32::from_le_bytes(data.get(i..i + 4).context("short string table")?.try_into()?) as usize) };
     ensure!(word(0)? == 1 && word(4)? == expected, "unexpected text directory");
-    (0..expected)
-        .map(|i| {
-            let base = 8 + expected * 4;
-            let bytes = data.get(base + word(8 + i * 4)?..).context("text outside directory")?;
-            let end = bytes.iter().position(|b| *b == 0).context("unterminated text")?;
-            ensure!(end < 8192, "oversized text");
-            let msg = String::from_utf8_lossy(&bytes[..end]);
-            let mut clean = String::new();
-            let mut it = msg.chars().peekable();
-            while let Some(c) = it.next() {
-                if c == '#' && it.peek().is_some_and(char::is_ascii_digit) {
-                    it.next();
-                    continue;
-                }
-                clean.push(if c.is_control() { ' ' } else { c });
-            }
-            Ok(clean.split_whitespace().collect::<Vec<_>>().join(" "))
-        })
-        .collect()
+    let mut rest = data.get(8 + expected * 4 + word(8 + i * 4)?..).context("text outside directory")?;
+    let mut out = Vec::new();
+    while out.len() < most {
+        let end = rest.iter().position(|b| *b == 0).context("unterminated text")?;
+        ensure!(end < 8192, "oversized text");
+        let text = String::from_utf8_lossy(&rest[..end]).into_owned();
+        if text == "<END>" {
+            break;
+        }
+        out.push(text);
+        rest = &rest[end + 1..];
+    }
+    Ok(out)
+}
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 pub struct Book {
     pub missions: Vec<Mission>,
     pub titles: Vec<String>,
+    /// The regions, then the places; `labels`: as they are written, in up to two lines.
     pub map: Vec<String>,
+    pub labels: Vec<String>,
     pub objectives: Vec<String>,
+    /// The pages of each chapter's scenario, and what is told of each mission.
+    pub story: Vec<Vec<String>>,
+    pub tales: Vec<String>,
     pub weapons: Vec<Vec<String>>,
+    /// What is said of each weapon where it is chosen.
+    pub about: Vec<Vec<String>>,
+    pub atlas: Atlas,
 }
 impl Book {
     pub fn read(root: &Path) -> Result<Self> {
@@ -58,23 +73,31 @@ impl Book {
         let parts = sections(&story);
         ensure!(parts.len() == 2, "expected both Weapon Master directories");
         let titles = strings(parts[0], 48)?;
-        let map = strings(parts[1], 214)?;
+        let story = (0..START.len()).map(|n| pages(parts[0], 48, 16 + 2 * n, 9)).collect::<Result<_>>()?;
+        let labels = strings(parts[1], 214)?;
+        let map = labels.iter().map(|s| one_line(s)).collect();
+        let tales = (0..COUNT).map(|id| labels[98 + 2 * (id % PLACES) + id / PLACES].clone()).collect();
         let text = data::record(root, 2, 26)?;
-        let lines = strings(sections(&text).get(7).context("missing mission text")?, 215)?;
+        let text = sections(&text);
+        let said = strings(text.get(2).context("missing weapon text")?, 532)?;
+        let lines = strings(text.get(7).context("missing mission text")?, 215)?;
         let objectives = lines[97..97 + COUNT].to_vec();
         let names = strings(&data::record(root, 2, 399)?, 537)?;
         let index = data::record(root, 2, 242)?;
         ensure!(index.starts_with(b"wpg\0") && index.len() == 2036, "invalid weapon index");
-        let mut weapons = vec![vec![]; 24];
+        let (mut weapons, mut about) = (vec![vec![]; 24], vec![vec![]; 24]);
         for (group, chunk) in index[24..].chunks(96).enumerate() {
             let Some(slot) = FIGHTER_IDS.iter().position(|&x| x == chunk[0]) else { continue };
             for (i, record) in chunk.chunks(8).enumerate() {
                 ensure!(record.len() >= 3 && record[1] as usize == i && record[2] < 12, "invalid weapon order");
-                weapons[slot].push(names[12 * group + i].clone());
+                let name = &names[12 * group + i];
+                weapons[slot].push(name.strip_suffix("/1P").or(name.strip_suffix("/2P")).unwrap_or(name).to_owned());
+                about[slot].push(said.get(280 + 12 * group + i).cloned().unwrap_or_default());
             }
         }
         let missions = tables::read(&sections(&data::record(root, 2, 5)?))?;
-        Ok(Self { titles, map, objectives, weapons, missions })
+        let atlas = Atlas::read(kumite_fs::read(&root.join("tables.bin")).ok().as_deref());
+        Ok(Self { titles, map, labels, objectives, story, tales, weapons, about, atlas, missions })
     }
 }
 
@@ -87,10 +110,37 @@ pub struct Progress {
     owned: [u16; 24],
     equipped: [u8; 24],
     passage: bool,
+    /// Wins and tries.
+    records: Vec<[u16; 2]>,
+    /// The chosen fighter and outfit.
+    pub hero: Option<(u8, u8)>,
+    /// The chapters whose scenario was shown.
+    seen: u16,
 }
 impl Progress {
     pub fn level(&self) -> u32 {
-        (1 + self.xp / 1000).min(99)
+        atlas::level(self.xp)
+    }
+    pub fn record(&self, id: usize) -> [u16; 2] {
+        self.records.get(id).copied().unwrap_or_default()
+    }
+    pub fn note(&mut self, id: usize, won: bool) {
+        self.records.resize(COUNT, [0; 2]);
+        let [wins, tries] = &mut self.records[id];
+        *tries = tries.saturating_add(1);
+        *wins = wins.saturating_add(u16::from(won));
+    }
+    /// True: its scenario is new.
+    pub fn enters(&mut self, chapter: usize) -> bool {
+        let bit = 1 << chapter;
+        let new = self.seen & bit == 0;
+        self.seen |= bit;
+        new
+    }
+    /// A chapter's missions that are done, and all of them.
+    pub fn tally(&self, chapter: usize, extra: bool) -> [usize; 2] {
+        let all = stages(chapter);
+        [all.clone().filter(|&id| self.done(id + if extra { PLACES } else { 0 })).count(), all.len()]
     }
     pub fn done(&self, id: usize) -> bool {
         id < COUNT && self.cleared[id / PLACES] & (1 << (id % PLACES)) != 0
@@ -162,6 +212,17 @@ impl Progress {
         }
         self.equipped[slot] = item as u8;
         true
+    }
+    pub fn equip(&mut self, slot: usize, item: usize) -> bool {
+        let has = self.owned(slot, item);
+        if has {
+            self.equipped[slot] = item as u8;
+        }
+        has
+    }
+    pub fn fail(&mut self, given: u32) {
+        self.xp = self.xp.saturating_add(given);
+        self.gold = self.gold.saturating_add(given);
     }
     pub fn complete(&mut self, id: usize, xp: u32, gold: u32) -> (u32, u32) {
         if !self.open(id) {
@@ -440,6 +501,14 @@ mod tests {
         let book = Book::read(Path::new(&std::env::var_os("OK_SC2").unwrap()))?;
         let missions = &book.missions;
         assert_eq!(missions.len(), COUNT);
+        let (places, ranks) = (&book.atlas.places, &book.atlas.ranks);
+        assert_eq!((places[3].at, places[4].at, places[3].next[3]), ([132., 156.], [324., 252.], Some(4)));
+        assert_eq!((places[2].next[3], places[3].next[2], ranks[24].as_str()), (Some(3), Some(2), "Gold Battler"));
+        // every road leads back
+        for (i, place) in places.iter().enumerate() {
+            assert!(place.next.iter().flatten().all(|&to| places[to].next.contains(&Some(i))), "{i}");
+        }
+        assert!(book.story.iter().all(|pages| (2..=5).contains(&pages.len())) && book.tales.iter().all(|t| t.starts_with("Difficulty")));
         assert_eq!(missions.iter().filter(|m| m.weapon_prize.is_some()).count(), 13);
         let mut profile = Progress::default();
         profile.restore_prizes(&book);
@@ -507,7 +576,7 @@ mod tests {
         assert_eq!(p.gold, gold);
         let saved: Progress = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(saved.weapon(0), 4);
-        p.xp = 71000;
+        p.xp = 400_000;
         p.complete(12, 750, 3000);
         assert!(p.open(40));
         for _ in 0..3 {
