@@ -1,4 +1,5 @@
 //! What the arenas draw over their solid architecture, and the torches' flicker.
+use glam::Vec4;
 use kumite_sdk::scene::{Surface, Vertex};
 use ok_soulcalibur2_converter::model::{Blend, Motion};
 
@@ -13,6 +14,21 @@ pub(super) fn flame_light(id: usize, tick: usize) -> f32 {
     }
     let time = tick as f32;
     0.045 + time.mul_add(0.14, id as f32).sin() * 0.025 + (time * 0.37).sin() * 0.018
+}
+
+/// What the program multiplies a surface's painted colors by: the burning sky of arena 160 and the rocks before it (a PS2
+/// dump).
+/// shortcut: the PS2 lets these swell and fade slowly; make them follow the tick when that is measured.
+pub(super) fn strength(arena: usize, image: Option<usize>) -> Vec4 {
+    let (light, alpha) = match (arena, image) {
+        (160, Some(0)) => (0.42, 1.),
+        (160, Some(2)) => (0.52, 0.22),
+        (160, Some(3)) => (1., 0.11),
+        (160, Some(4)) => (1., 0.12),
+        (160, Some(5)) => (1., 0.07),
+        _ => (1., 1.),
+    };
+    Vec4::new(light, light, light, alpha)
 }
 
 /// Light, water and haze over the solid scenery, as the packet's blend equation, flags and motion say: how it is drawn, and
