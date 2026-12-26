@@ -1,6 +1,6 @@
 use super::{
     board::{self, Letters, Shown},
-    data, menu, portrait, Mode, Play, Screen, Series, STAGES,
+    data, menu, portrait, Mode, Play, Screen, Series,
 };
 use crate::rules::{data::Level, Fight, Impact, LIFE};
 use anyhow::{Context, Result};
@@ -248,7 +248,9 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
         Screen::Mode => return menu::mode(game, p),
         Screen::Settings => return menu::settings(game, p),
         Screen::Records => return menu::records(game, p),
-        Screen::Roster => return menu::select(game, p),
+        Screen::Arena => return menu::arenas(game, p),
+        Screen::Meeting if game.tick >= game.entered => return menu::versus(game, p),
+        Screen::Roster | Screen::Meeting => return menu::select(game, p),
         _ => {}
     }
     let touch = crate::touch();
@@ -451,7 +453,7 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
         }
         return Ok(());
     }
-    if game.screen != Screen::Arena {
+    {
         p.rect_filled(screen, 0., INK);
         let background = match game.screen {
             Screen::Title => 12,
@@ -571,15 +573,7 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
             label(640., 365., 68., &format!("‹     {}     ›", game.team_size), GOLD);
             label(640., 570., 23., "Select team size and press Start", C::WHITE);
         }
-        Screen::Arena => {
-            p.rect_filled(rect(640., 57., 1280., 114.), 0., C::from_black_alpha(185));
-            label(640., 43., 35., "STAGE SELECT", GOLD);
-            label(640., 86., 22., &format!("{}    VS    {}", game.names[game.picks[0]], game.names[game.picks[1]]), C::WHITE);
-            p.rect_filled(rect(640., 655., 1280., 130.), 0., C::from_black_alpha(185));
-            label(640., 630., 38., &format!("‹   ARENA {:02} / {}   ›", game.stage + 1, STAGES.len()), GOLD);
-            label(640., 681., 22., "Choose arena and press Start", C::WHITE);
-        }
-        Screen::Mode | Screen::Settings | Screen::Records | Screen::Roster | Screen::Fight => {}
+        Screen::Mode | Screen::Settings | Screen::Records | Screen::Roster | Screen::Arena | Screen::Meeting | Screen::Fight => {}
     }
     Ok(())
 }

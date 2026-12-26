@@ -331,15 +331,17 @@ impl Style {
     pub fn load(root: &Path, index: usize) -> Result<Self> {
         Self::for_body(root, index, index)
     }
-    /// A fighter's stance at the select screen, from the menus' own actions: four for each, in the game's own order.
-    pub fn select(root: &Path, slot: usize) -> Result<Animation> {
+    /// A fighter's stances at the select screen, from the menus' own actions, four for each in the game's own order: waiting
+    /// (twice), chosen, and chosen for longer.
+    pub fn select(root: &Path, slot: usize) -> Result<[Animation; 3]> {
         // (Inferno, whom the original does not show: Nightmare's)
         const ORDER: [usize; 24] = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 17, 11, 23, 24, 25, 21];
         let bytes = record(root, 4, 1)?;
         let parts = sections(&bytes);
         let commands = parts.first().context("no menu actions")?;
-        let id = half(commands, word(commands, 48)? + (14 + 4 * ORDER[slot]) * 96)?;
-        Animation::load(&Bank::read(parts.get(1).context("no menu motions")?)?, id & 0xfff)
+        let bank = Bank::read(parts.get(1).context("no menu motions")?)?;
+        let load = |i: usize| Animation::load(&bank, half(commands, word(commands, 48)? + (14 + 4 * ORDER[slot] + i) * 96)? & 0xfff);
+        Ok([load(0)?, load(2)?, load(3)?])
     }
     pub(super) fn for_body(root: &Path, index: usize, body_index: usize) -> Result<Self> {
         Self::equipped(root, index, body_index, 0)

@@ -3,7 +3,7 @@ use super::{
     board::{flat, tone, Board, MIDDLE, SMALL},
     cinema,
     roster::{self, GRID, RANDOM},
-    Mode, Play, Screen,
+    Mode, Play, Screen, STAGES,
 };
 use anyhow::Result;
 use kumite_sdk::{
@@ -487,14 +487,14 @@ pub fn records(game: &mut Play, p: &Painter) -> Result<()> {
     Ok(())
 }
 
-/// The flames' color of a mode. The original's; VS Battle's, Practice's and the teams' are not measured.
+/// The flames' color of a mode. The original's; VS Battle's and the teams' are guessed from their VS pictures.
 pub(super) fn flames(mode: Mode) -> [u8; 3] {
     match mode {
         Mode::Survival => [0x83, 0x11, 0x86],
         Mode::TimeAttack => [0x33, 0x83, 0x08],
         Mode::Team | Mode::VersusTeam => [0x86, 0x4c, 0x08],
         Mode::Versus => [0x86, 0x1a, 0x10],
-        Mode::Practice => [0x60, 0x70, 0x80],
+        Mode::Practice => [0x8a, 0x86, 0x0c],
         _ => [0x0a, 0x6f, 0x92],
     }
 }
@@ -523,15 +523,8 @@ const MASK: usize = 72;
 const QUESTION: usize = 73;
 const LOCKED: usize = 74;
 
-pub fn select(game: &mut Play, p: &Painter) -> Result<()> {
-    let tick = game.tick;
-    let two = !game.mode.single();
-    let team = game.mode.team();
-    let color = flames(game.mode);
-    let cell_of = |game: &Play, seat: usize| if game.random[seat] { RANDOM } else { game.picks[seat] };
-    let cursors = [cell_of(game, 0), cell_of(game, 1)];
-    let shown: Vec<bool> = GRID.iter().map(|&f| f == RANDOM || game.available(f)).collect();
-    let mut b = Board::new(p, &mut game.art, &game.root);
+/// The flames and the coming shapes at the sides of the select screens.
+fn sides(b: &mut Board<'_>, lineup: &super::view::Lineup, tick: usize, color: [u8; 3], two: bool) -> Result<()> {
     let [beyond, _] = b.beyond();
     let pulse = 0.94 + 0.06 * (tick as f32 * 0.05).sin();
     let [r, g, blue] = color.map(|v| (f32::from(v) * pulse) as u8);
@@ -560,9 +553,7 @@ pub fn select(game: &mut Play, p: &Painter) -> Result<()> {
         }
     }
     for seat in 0..2 {
-        let white = game.select.white(seat, tick);
-        if white > 0. {
-            let index = shape(game.picks[seat], game.outfits[seat]);
+        if let Some((index, white)) = lineup.white(seat, tick) {
             let (place, from) = if seat == 0 { ([0., 0., 224., 448.], [0., 0., 128., 256.]) } else { ([416., 0., 640., 448.], [128., 0., 0., 256.]) };
             b.image(ROSTER, index, place, from, tone(0x80, 0x80, 0x80, (white * 128.) as u8))?;
         }
@@ -571,6 +562,29 @@ pub fn select(game: &mut Play, p: &Painter) -> Result<()> {
         let (x, right) = if side == 0 { (-beyond, 264.) } else { (376., 640. + beyond) };
         b.fade([x, 370., right, 448.], false, flat(0x26, 0, 0x40, 0x80));
     }
+    Ok(())
+}
+/// The names of the fighters at the foot of the select screens.
+fn names(b: &Board<'_>, names: &[String], picks: [usize; 2], random: [bool; 2], two: bool) {
+    for seat in 0..if two { 2 } else { 1 } {
+        let (index, name) = if random[seat] { (usize::MAX, "RANDOM") } else { (picks[seat], names[picks[seat]].as_str()) };
+        // (the widest names meet the tiles: they are drawn smaller, as the original's VS screen does)
+        let (across, x) = if seat == 0 { (-1, 36.) } else { (1, 604.) };
+        b.name(across, [x, 399.25], b.fitting(index, name, 0.75, 170.), index, name);
+    }
+}
+
+pub fn select(game: &mut Play, p: &Painter) -> Result<()> {
+    let tick = game.tick;
+    // The opponent's side comes when the first fighter is chosen, or with its player.
+    let two = !game.mode.single() && (game.mode.versus() || game.ready[0]);
+    let team = game.mode.team();
+    let color = flames(game.mode);
+    let cell_of = |game: &Play, seat: usize| if game.random[seat] { RANDOM } else { game.picks[seat] };
+    let cursors = [cell_of(game, 0), cell_of(game, 1)];
+    let shown: Vec<bool> = GRID.iter().map(|&f| f == RANDOM || game.available(f)).collect();
+    let mut b = Board::new(p, &mut game.art, &game.root);
+    sides(&mut b, &game.select, tick, color, two)?;
     b.image(ROSTER, 2, [152., 0., 488., 448.], [0., 0., 336., 448.], C::WHITE)?;
     b.image(ROSTER, 1, [0., 0., 16., 448.], [16., 0., 0., 448.], C::WHITE)?;
     b.image(ROSTER, 1, [624., 0., 640., 448.], [0., 0., 16., 448.], C::WHITE)?;
@@ -598,23 +612,17 @@ pub fn select(game: &mut Play, p: &Painter) -> Result<()> {
         let Some(cell) = GRID.iter().position(|&f| f == cursors[seat]) else { continue };
         let (x, y) = (176. + 64. * (cell % 4) as f32, 36. + 62. * (cell / 4) as f32);
         let glow = if game.ready[seat] { 0x80 } else { (0x70 as f32 + 0x10 as f32 * (tick as f32 * 0.15).sin()) as u8 };
-        let index = [5, if game.mode.versus() { 9 } else { 6 }][seat];
+        let index = [5, if game.mode.versus() { 9 } else { 18 }][seat];
         b.image(ROSTER, index, [x, y, x + 96., y + 80.], [0., 0., 96., 80.], tone(glow, glow, glow, 0x80))?;
     }
     b.text(MIDDLE, 0, [320., 25.], 1., C::WHITE, if team { "TEAM SELECT" } else { "CHARACTER SELECT" });
-    b.button(0, [27.5, 4.5]);
-    b.text(SMALL, -1, [49., 6.], 1., C::WHITE, "CHANGE COSTUME");
-    for seat in 0..if two { 2 } else { 1 } {
-        let name = if game.random[seat] { "RANDOM" } else { &game.names[game.picks[seat]] };
-        let index = if game.random[seat] { usize::MAX } else { game.picks[seat] };
-        // (the widest names meet the tiles: they are drawn smaller, as the original's VS screen does)
-        let (across, x) = if seat == 0 { (-1, 36.) } else { (1, 604.) };
-        let scale = b.fitting(index, name, 0.75, 170.);
-        b.name(across, [x, 399.25], scale, index, name);
-        if game.ready[seat] {
-            b.text(MIDDLE, 0, [[104., 536.][seat], 366.], 1., tone(0x80, 0x80, 0, 0x80), "READY");
-        }
+    let right = two && !game.mode.versus();
+    if !game.ready[usize::from(right)] {
+        let x = if right { 408. } else { 0. };
+        b.button(0, [27.5 + x, 4.5]);
+        b.text(SMALL, -1, [49. + x, 6.], 1., C::WHITE, "CHANGE COSTUME");
     }
+    names(&b, &game.names, game.picks, game.random, two);
     if !two {
         let extra = match game.mode {
             Mode::TimeAttack => ["Standard", "Alternative", "Extreme"][game.variant].to_owned(),
@@ -646,13 +654,152 @@ pub fn select(game: &mut Play, p: &Painter) -> Result<()> {
             }
         }
     } else if game.settings.help && tick.saturating_sub(game.entered) < 180 {
+        let (color, text) = if right { (C::WHITE, "Select opponent.") } else { (tone(0x80, 0x80, 0, 0x80), "Select character.") };
         b.window([9., 161., 191., 215.]);
-        b.text(SMALL, -1, [21.5, 179.], 1., tone(0x80, 0x80, 0, 0x80), "Select character.");
+        b.text(SMALL, -1, [21.5, 179.], 1., color, text);
     }
     Ok(())
 }
 
+/// The arenas of the reel: their picture in the select screen's record and their own record. First "?", then the six the
+/// original has at the start in its order, then those it opens, in their pictures' order.
+pub(super) const REEL: [(usize, usize); 26] = [
+    (147, usize::MAX),
+    (121, 20),
+    (125, 76),
+    (123, 48),
+    (126, 90),
+    (124, 62),
+    (122, 34),
+    (127, 104),
+    (128, 118),
+    (129, 132),
+    (130, 146),
+    (131, 174),
+    (132, 194),
+    (133, 214),
+    (134, 181),
+    (135, 201),
+    (136, 221),
+    (137, 328),
+    (138, 228),
+    (139, 235),
+    (140, 288),
+    (141, 295),
+    (142, 377),
+    (143, 302),
+    (144, 384),
+    (145, 160),
+];
+/// The ticks the reel moves on.
+const ROLL: usize = 8;
+pub fn arenas(game: &mut Play, p: &Painter) -> Result<()> {
+    let tick = game.tick;
+    let mut b = Board::new(p, &mut game.art, &game.root);
+    sides(&mut b, &game.select, tick, flames(game.mode), true)?;
+    b.image(ROSTER, 2, [152., 0., 488., 448.], [0., 0., 336., 448.], C::WHITE)?;
+    b.image(ROSTER, 1, [0., 0., 16., 448.], [16., 0., 0., 448.], C::WHITE)?;
+    b.image(ROSTER, 1, [624., 0., 640., 448.], [0., 0., 16., 448.], C::WHITE)?;
+    b.fade([220., 0., 235., 448.], true, C::BLACK);
+    b.fade([420., 0., 405., 448.], true, C::BLACK);
+    b.fill([235., 0., 405., 448.], C::BLACK);
+    let (down, since) = game.rolled;
+    let left = 1. - (tick.saturating_sub(since) as f32 / ROLL as f32).min(1.);
+    let off = 132. * left * if down { 1. } else { -1. };
+    for i in -2..=2_isize {
+        let y = 168. + 132. * i as f32 + off;
+        let index = (game.spot as isize + i).rem_euclid(REEL.len() as isize) as usize;
+        // The chosen one is bright, those beside it dim and bluish.
+        let near = 1. - ((y - 168.) / 132.).abs().min(1.);
+        let mix = |from: f32| (from + (135. - from) * near) as u8;
+        b.image(ROSTER, REEL[index].0, [248., y, 392., y + 112.], [0., 0., 144., 112.], tone(mix(92.), mix(88.), mix(110.), 0x80))?;
+    }
+    head(&mut b, ROSTER, 3)?;
+    b.image(ROSTER, 14, [152., 0., 488., 64.], [0., 0., 336., 64.], C::WHITE)?;
+    let glow = (0x90 as f32 + 0x10 as f32 * (tick as f32 * 0.15).sin()) as u8;
+    let glow = tone(glow, glow, glow, 0x80);
+    for (at, from) in [
+        ([393., 171., 400., 278.], [74., 38., 80., 46.]),
+        ([239., 171., 246., 278.], [16., 33., 22., 41.]),
+        ([247., 281., 392., 286.], [26., 74., 34., 78.]),
+        ([269.5, 162., 391.5, 167.], [56., 14., 64., 18.]),
+        ([390.5, 276.5, 400.5, 286.5], [71., 69., 80., 78.]),
+        ([237.5, 276.5, 247.5, 286.5], [16., 69., 25., 78.]),
+        ([390.5, 160.5, 400.5, 170.5], [71., 14., 80., 23.]),
+        ([232., 149., 271., 172.], [10., 1., 48., 23.]),
+    ] {
+        b.image(ROSTER, 5, at, from, glow)?;
+    }
+    // The arrows run outward and go out.
+    for i in 0..3 {
+        let t = ((tick % 24) as f32 / 24. + i as f32) / 3.;
+        let color = tone(0x80, 0x13, 0x26, (0x50 as f32 * (1. - t)) as u8);
+        b.text(MIDDLE, -1, [308.5, 143. - 24. * t], 1., color, "\u{1c}");
+        b.text(MIDDLE, -1, [308.5, 281. + 24. * t], 1., color, "\u{16}");
+    }
+    b.text(MIDDLE, 0, [320., 25.], 1., C::WHITE, "STAGE SELECT");
+    names(&b, &game.names, game.picks, [false; 2], true);
+    if tick % 60 < 40 {
+        for (x, y, line) in [(36., 257., "SELECT A"), (57., 289., "STAGE")] {
+            b.text(MIDDLE, -1, [x + 2., y + 3.], 1., C::BLACK, line);
+            b.text(MIDDLE, -1, [x, y], 1., C::WHITE, line);
+        }
+    }
+    Ok(())
+}
+/// The VS screen's picture of a mode.
+pub(super) fn meeting(mode: Mode, cleared: u32) -> usize {
+    match mode {
+        Mode::Arcade if cleared == 7 => 46,
+        Mode::TimeAttack => 41,
+        Mode::Survival => 42,
+        Mode::Team | Mode::VersusTeam => 43,
+        Mode::Practice => 44,
+        Mode::Versus => 45,
+        _ => 39,
+    }
+}
+pub fn versus(game: &mut Play, p: &Painter) -> Result<()> {
+    let mut b = Board::new(p, &mut game.art, &game.root);
+    for (from, to) in [(320., 640.), (320., 0.)] {
+        b.fade([from, 376., to, 412.], true, flat(0, 0x10, 0, 0x48));
+    }
+    b.fill([120., 414., 520., 448.], C::BLACK);
+    let title = match game.mode {
+        Mode::Versus => "VS BATTLE",
+        Mode::VersusTeam => "VS TEAM BATTLE",
+        mode => mode.label(),
+    };
+    b.text(MIDDLE, 0, [320., 37.], 1., C::WHITE, title);
+    let stage = game.series.cleared + 1;
+    let line = match game.mode {
+        Mode::Arcade if stage == 8 => "FINAL STAGE".into(),
+        Mode::Arcade | Mode::Survival => format!("STAGE {stage}"),
+        Mode::TimeAttack => format!("{} STAGE {stage}", ["STANDARD", "ALTERNATIVE", "EXTREME"][game.variant]),
+        _ => String::new(),
+    };
+    b.text(MIDDLE, 0, [320., 67.], 1., C::WHITE, &line);
+    for (seat, &fighter) in game.picks.iter().enumerate() {
+        let name = &game.names[fighter];
+        let (across, x) = [(-1, 21.), (1, 619.)][seat];
+        b.name(across, [x, 378.25], b.fitting(fighter, name, 0.649, 230.), fighter, name);
+    }
+    let pulse = (0x68 as f32 + 0x18 as f32 * (game.tick as f32 * 0.08).sin()) as u8;
+    b.text(SMALL, 0, [320., 420.], 1., tone(pulse, pulse, pulse, 0x80), "SOULCALIBUR \u{2}");
+    Ok(())
+}
+
 impl Play {
+    /// The reel of arenas, one on.
+    pub(super) fn roll(&mut self, down: bool) {
+        self.spot = (self.spot + if down { 1 } else { REEL.len() - 1 }) % REEL.len();
+        self.rolled = (down, self.tick);
+    }
+    /// The arena of the reel's picture; "?" is any.
+    pub(super) fn arena(&mut self) {
+        let (_, id) = if self.spot == 0 { REEL[1 + self.tick.wrapping_mul(2_654_435_761) / 7 % (REEL.len() - 1)] } else { REEL[self.spot] };
+        self.stage = STAGES.iter().position(|&s| s == id).unwrap_or_default();
+    }
     /// The cursor of a seat, one key on.
     pub(super) fn point(&mut self, seat: usize, key: Key) {
         let from = if self.random[seat] { RANDOM } else { self.picks[seat] };
@@ -701,6 +848,7 @@ mod tests {
     }
     #[test]
     fn each_costume_has_its_tile_or_the_first() {
+        assert!(REEL[1..].iter().all(|r| STAGES.contains(&r.1)));
         assert_eq!([tile(0, 2), tile(0, 3), tile(3, 1), tile(3, 2), tile(22, 5), tile(22, 6)], [2, 0, 10, 9, 70, 65]);
     }
 }
