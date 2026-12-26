@@ -55,6 +55,9 @@ impl Input {
     pub(super) fn direction_changed(&self) -> bool {
         self.held == 1
     }
+    pub(super) fn directed(&self) -> bool {
+        self.direction != 5
+    }
     pub(super) fn buttons(&self) -> u8 {
         self.buttons
     }

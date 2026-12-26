@@ -48,6 +48,7 @@ Movement follows OpenKumite’s controller bindings. The first three buttons are
 | A+G or B+G | Grab an opponent in reach. Their facing determines a front, side or rear throw. Tap the matching A or B to escape a front or side grab. |
 | Forward, forward + B+G with Taki | Attempt her running command throw. |
 | Down, down-forward, forward + A+G or B+G with Kilik | Start a crouch dash into a command throw. Talim also has a throw on the B+G sequence. |
+| A+B+K | Soul Charge. It grows from yellow to green to blue, and strengthens the next blow that touches the opponent. G early in it gives it up, later it keeps what was gathered. |
 | Forward or back when down | Roll in that direction and stand. G or up starts a normal recovery. |
 
 For Mitsurugi, try A twice, B twice or K followed by B. Release the button between taps. Forward + A+B followed by A and back + A+B followed by A lead to different attacks. Try down + B+K followed by A, then delay A to change the follow-up. Neutral A+B has a second active window. G can cancel a basic slash during startup.
@@ -67,6 +68,12 @@ Try these strings in Practice. Directions are relative to the fighter. A comma s
 | Mitsurugi | Down-back+B | Tapping and holding use the same motion with different timing. Holding delays the hit to tick 41. |
 
 The loader reads contiguous speed changes from motion entry through the return to normal speed. It maps hit windows, hand poses, root movement, branches and recovery onto the same fixed simulation clock. Releasing a charge carries the motion frame into the next variant. Conditional speed changes remain unverified.
+
+### Soul Charge
+
+Every style's action 137 holds the motion, and the US program the numbers. The charge is yellow up to tick 30, green up to tick 74 and blue after that. It lasts 1.5 s when yellow, 1.5 to 3 s when green and 3 s when blue. A blow with a green charge deals 100 to 129% damage. A blow with a blue charge deals 150%, counts as a counter hit, and passes a guard if its hit record is marked for that. The first blow that touches the opponent uses the charge up, guarded or not. A fighter who gathers or holds a charge takes blows as counter hits.
+
+In the original a charge also strengthens the attacks that deflect by themselves, which the fight does not have yet, so a yellow charge has no effect. The CPU does not charge. The glow is drawn after films of the US game, and the original also darkens the arena.
 
 ### Hit reactions and throws
 
@@ -159,7 +166,7 @@ Start opens the Command Menu on both maps: Weapon Select, Character Select, Shop
 
 The class rises at the experience the original asks for, from 1,500 for the second level to 7,000,000 for the 98th. A lost mission still gives 100 of each, as filmed in one mission; whether every mission gives the same is not known.
 
-The first mission is the original's lesson. The teacher asks for a landed A, B and K, a guarded attack, some running, a throw, an attack for the teacher to repel, a Guard Impact and a Soul Charge (A+B+K). While a text is new the clock stands still and Start skips it. For the Soul Charge only the buttons count, as the fight has no Soul Charge yet. How long the teacher speaks and how far one must run are estimates.
+The first mission is the original's lesson. The teacher asks for a landed A, B and K, a guarded attack, some running, a throw, an attack for the teacher to repel, a Guard Impact and a Soul Charge (A+B+K). While a text is new the clock stands still and Start skips it. How long the teacher speaks and how far one must run are estimates.
 
 Opponents come from the US program's cast: fighter, outfit, name and title; the mission gives their weapon. A pack made before it held the program's tables keeps the earlier stand-ins, without names.
 

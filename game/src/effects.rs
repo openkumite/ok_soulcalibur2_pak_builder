@@ -154,6 +154,42 @@ impl Effects {
             self.sprite(pt, axis * w, Vec3::Y * w * 0.55, [384, 0, 128, 128], Vec4::new(0.77, 0.68, 0.53, 0.27 * (1. - t).powi(2)));
         }
     }
+    /// Soul Charge: the glow climbs from the feet to the arms and the weapon.
+    pub fn aura(&mut self, actor: &Actor, body: &Model, cam: &mut Scene) -> Result<()> {
+        let Some((stage, gathering)) = actor.aura() else { return Ok(()) };
+        let heat = [Vec3::new(0.8, 1., 0.1), Vec3::new(0.1, 1., 0.45), Vec3::new(0.15, 0.4, 1.)][usize::from(stage) - 1];
+        let bones = actor.pose().matrices(body, actor.world())?;
+        let joint = |i: usize| bones.get(i).map(|m| m.w_axis.truncate());
+        let limbs: &[[usize; 2]] = match (gathering, stage) {
+            (true, 1) => &[[14, 15], [18, 19], [15, 16], [19, 20]],
+            (true, 2) => &[[13, 14], [17, 18], [14, 15], [18, 19], [12, 1], [5, 6], [9, 10]],
+            _ => &[[5, 6], [9, 10], [6, 7], [10, 11]],
+        };
+        let toward = (Vec3::from(cam.eye) - actor.position).normalize_or_zero();
+        let right = Vec3::Y.cross(toward).normalize_or_zero();
+        let up = toward.cross(right);
+        let beat = 0.85 + 0.15 * (actor.frame as f32 * 0.7).sin();
+        for &[a, b] in limbs {
+            let (Some(a), Some(b)) = (joint(a), joint(b)) else { continue };
+            for i in 0..4 {
+                let size = 0.13 * beat;
+                self.sprite(a.lerp(b, i as f32 / 4.) + toward * 0.16, right * size, up * size, [384, 0, 128, 128], heat.extend(0.6));
+            }
+        }
+        if let Some([grip, point]) = actor.blade().filter(|_| !gathering || stage == 3) {
+            let along = (point - grip) * 0.5;
+            let across = along.cross(toward).normalize_or_zero() * 0.09 * beat;
+            let middle = grip + along + toward * 0.03;
+            self.sprite(middle, across, along, [384, 0, 128, 128], heat.lerp(Vec3::ONE, 0.5).extend(0.9));
+            self.sprite(middle, across * 0.4, along * 1.1, [384, 0, 128, 128], Vec4::new(0.8, 0.9, 1., 0.8));
+        }
+        if cam.flash.is_none() {
+            // Gathering lights both fighters, the kept charge its bearer's arms.
+            cam.flash_radius = if gathering { 5. } else { 1.1 };
+            cam.flash = Some(((heat * if gathering { 1.8 } else { 1.1 }).to_array(), (joint(1).unwrap_or(actor.position + Vec3::Y) + toward * 0.3).to_array()));
+        }
+        Ok(())
+    }
     pub fn trail(&mut self, actor: &Actor, finished: usize) {
         let mut prev = None;
         let uv = Vec2::splat(1. - 0.5 / SIZE as f32);

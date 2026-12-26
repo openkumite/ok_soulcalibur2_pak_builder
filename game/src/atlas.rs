@@ -2,6 +2,7 @@
 use super::board::{flat, tone, Board, GOLDEN, MIDDLE, RED, SMALL, TITLE};
 use super::master::{Campaign, Outcome, View, CARD, COMMANDS};
 use super::menu::shine;
+use super::performance::Shot;
 use super::Play;
 use crate::rules::master::{self, road, Dungeon, HEIGHT, HEROES, PLACES};
 use crate::rules::Fight;
@@ -476,8 +477,10 @@ fn bearers(b: &Board<'_>, game: &Play, one: Option<usize>) {
     }
 }
 /// Over a fighter's entrance: what the mission asks.
-pub(super) fn entrance(b: &Board<'_>, game: &Play, side: usize) {
-    bearers(b, game, Some(side));
+pub(super) fn entrance(b: &Board<'_>, game: &Play, shot: Shot) {
+    if let Shot::Entrance(side) = shot {
+        bearers(b, game, Some(side));
+    }
     let aim = &game.campaign.book.objectives[game.campaign.index];
     let tall = 20. * aim.lines().count() as f32;
     pane(b, [128., 224. - tall * 0.5 - 19., 512., 224. + tall * 0.5 + 20.]);
