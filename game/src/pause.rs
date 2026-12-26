@@ -286,8 +286,19 @@ impl Window {
 fn tall(rows: usize) -> f32 {
     33. + STEP * rows as f32
 }
+/// A question, YES the first answer.
+pub(super) fn ask(b: &mut Board<'_>, question: &str, row: usize, time: f32) {
+    b.window([201., 130., 440., 231.]);
+    b.lines([237., 139.], 18., C::WHITE, question);
+    b.fill([206., 181., 433., 182.], C::WHITE);
+    let line = 183. + STEP * row as f32;
+    shine(b, [205., line, 433., line + 18.], time, C::from_rgb(0xcc, 0xcc, 0xcc));
+    for (i, text) in ["YES", "NO"].into_iter().enumerate() {
+        b.text(MIDDLE, 0, [320., 183. + STEP * i as f32], LINE, ink(i == row, false, time), text);
+    }
+}
 /// What the choice does, over a black band.
-fn tell(b: &mut Board<'_>, help: &str) {
+pub(super) fn tell(b: &mut Board<'_>, help: &str) {
     foot(b, if help.contains('\n') { 378. } else { 392. });
     b.foot(help, true);
 }
@@ -366,14 +377,7 @@ pub(super) fn paint(b: &mut Board<'_>, game: &Play, fight: &Fight, pause: &Pause
             tell(b, way.checked_sub(1).map_or(CLOSE.1, |i| d.ways[i].1));
         }
         Page::Leave => {
-            b.window([201., 130., 440., 231.]);
-            b.lines([237., 139.], 18., C::WHITE, "Return to the Title\nScreen?");
-            b.fill([206., 181., 433., 182.], C::WHITE);
-            let line = 183. + STEP * row as f32;
-            shine(b, [205., line, 433., line + 18.], time, C::from_rgb(0xcc, 0xcc, 0xcc));
-            for (i, text) in ["YES", "NO"].into_iter().enumerate() {
-                b.text(MIDDLE, 0, [320., 183. + STEP * i as f32], LINE, ink(i == row, false, time), text);
-            }
+            ask(b, "Return to the Title\nScreen?", row, time);
             tell(b, if row == 0 { EXIT.1 } else { CLOSE.1 });
         }
         Page::Book => list(b, guide, pause.book, mode == Mode::Practice && pause.side == 0, time, tick),

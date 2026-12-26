@@ -524,13 +524,6 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
             }
             label(640., 580., 20., &c.message, GOLD);
         }
-        Screen::TeamSize => {
-            label(640., 110., 42., game.mode.label(), GOLD);
-            p.rect_filled(rect(640., 340., 550., 254.), 3., C::from_black_alpha(200));
-            label(640., 272., 27., "FIGHTERS PER TEAM", C::WHITE);
-            label(640., 365., 68., &format!("‹     {}     ›", game.team_size), GOLD);
-            label(640., 570., 23., "Select team size and press Start", C::WHITE);
-        }
         Screen::Mode | Screen::Settings | Screen::Records | Screen::Roster | Screen::Arena | Screen::Meeting | Screen::Fight => {}
     }
     Ok(())
