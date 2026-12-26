@@ -2107,7 +2107,7 @@ dependencies = [
 
 [[package]]
 name = "ok_soulcalibur2_pak_builder"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "ok_converter_common",
@@ -3049,7 +3049,7 @@ dependencies = [
 
 [[package]]
 name = "soulcalibur2_pak"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "bytemuck",
