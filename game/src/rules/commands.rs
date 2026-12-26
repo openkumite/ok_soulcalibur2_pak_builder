@@ -175,6 +175,13 @@ impl<'a> Scripts<'a> {
         };
         self.code.get(offset(id)?..offset(id + 1)?).context("invalid action program")
     }
+    /// The pose under a run's result: which the program takes when it asks for performance 3.
+    pub(super) fn pose(&self, base: usize) -> Result<usize> {
+        let asks = [0x8b, 0, 0x65, 0x8b, 0, 3, 0xa5, 1, 2, 0x28];
+        let program = self.get(base)?;
+        let at = program.windows(10).position(|w| w == asks).context("no pose")?;
+        Ok(base + usize::from(*program.get(at + 14).context("no pose")?))
+    }
     // After the two random-choice predicates, a branch for each take
     // dispatches a 0x1xxx action. Ignore the default branch at the end.
     pub(super) fn performances(&self, base: usize, count: usize) -> Result<[Vec<usize>; 2]> {

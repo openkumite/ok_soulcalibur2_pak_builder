@@ -81,6 +81,10 @@ fn homes(id: u8) -> [u16; 4] {
         _ => [7, 2, 2, 5],
     }
 }
+/// The arena a fighter likes best.
+pub fn home(id: u8) -> usize {
+    record(homes(id)[0])
+}
 /// The record of an arena by its number.
 fn record(arena: u16) -> usize {
     [0, 20, 34, 48, 62, 76, 90, 104, 118, 132, 146, 160][usize::from(arena)]

@@ -75,11 +75,30 @@ pub struct Series {
     pub stages: u32,
     /// The arena's record, where the mode decides.
     pub stage: Option<usize>,
+    /// The ticks each stage of Time Attack ended at, and the record's.
+    pub splits: Vec<u32>,
+    pub rival: Vec<u32>,
+    /// Survival's beaten fighters.
+    pub beaten: Vec<usize>,
     route: Option<Route>,
 }
 impl Default for Series {
     fn default() -> Self {
-        Self { mode: Mode::Arcade, teams: Default::default(), current: [0; 2], life: [LIFE; 2], elapsed: 0, cleared: 0, finished: None, stages: 8, stage: None, route: None }
+        Self {
+            mode: Mode::Arcade,
+            teams: Default::default(),
+            current: [0; 2],
+            life: [LIFE; 2],
+            elapsed: 0,
+            cleared: 0,
+            finished: None,
+            stages: 8,
+            stage: None,
+            splits: Vec::new(),
+            rival: Vec::new(),
+            beaten: Vec::new(),
+            route: None,
+        }
     }
 }
 impl Series {

@@ -13,6 +13,8 @@ use kumite_sdk::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Time Attack's courses.
+pub(super) const VARIANTS: [&str; 3] = ["STANDARD", "ALTERNATIVE", "EXTREME"];
 const MENU: usize = 8;
 const ROSTER: usize = 10;
 
@@ -798,7 +800,7 @@ pub fn versus(game: &mut Play, p: &Painter) -> Result<()> {
     let line = match game.mode {
         Mode::Arcade if stage == 8 => "FINAL STAGE".into(),
         Mode::Arcade | Mode::Survival => format!("STAGE {stage}"),
-        Mode::TimeAttack => format!("{} STAGE {stage}", ["STANDARD", "ALTERNATIVE", "EXTREME"][game.variant]),
+        Mode::TimeAttack => format!("{} STAGE {stage}", VARIANTS[game.variant]),
         _ => String::new(),
     };
     b.text(MIDDLE, 0, [320., 67.], 1., C::WHITE, &line);

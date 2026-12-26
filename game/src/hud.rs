@@ -114,7 +114,14 @@ fn corners(b: &Board, game: &Play, fight: &Fight, whole: bool) {
     let run = &game.series;
     let [beyond, above] = b.beyond();
     let (out, y) = (beyond.min(128.), 6. - above);
-    b.spaced(SMALL, -1, [422. + out, y], if run.mode == Mode::Versus { "VS BATTLE" } else { run.mode.label() });
+    let other = !(game.tick / 60).is_multiple_of(2);
+    let right = match run.mode {
+        Mode::Versus => "VS BATTLE",
+        Mode::TimeAttack if other => menu::VARIANTS[game.variant],
+        Mode::Survival if other => "",
+        mode => mode.label(),
+    };
+    b.spaced(SMALL, 0, [499. + out, y], right);
     let left = match run.mode {
         Mode::TimeAttack | Mode::Arcade => format!("STAGE {}  {}", run.cleared + 1, time(run.elapsed)),
         Mode::Survival => format!("BATTLE {}  {}", run.cleared + 1, time(run.elapsed)),
@@ -125,7 +132,7 @@ fn corners(b: &Board, game: &Play, fight: &Fight, whole: bool) {
         _ => format!("BATTLE {}", fight.round),
     };
     if whole {
-        b.spaced(SMALL, -1, [27. - out, y], &left);
+        b.spaced(SMALL, 0, [140. - out, y], &left);
     }
 }
 fn battle(b: &mut Board, fight: &Fight, art: &[Shown]) {
@@ -226,7 +233,8 @@ fn scene(game: &Play, b: &Board, fight: &Fight, cut: Cut) {
     if game.mode == Mode::WeaponMaster && matches!(cut.shot, Shot::Arena | Shot::Entrance(_)) {
         super::atlas::entrance(b, game, cut.shot);
     }
-    let y = if line.is_some() { 300. } else { 340. };
+    let timed = matches!(cut.shot, Shot::Victory(0)) && game.mode == Mode::TimeAttack && fight.match_over();
+    let y = if line.is_some() || timed { 300. } else { 340. };
     match cut.shot {
         Shot::Arena => {
             let title = format!("\u{5}{}", super::soundtrack::title(STAGES[game.stage]));
@@ -244,16 +252,8 @@ fn scene(game: &Play, b: &Board, fight: &Fight, cut: Cut) {
                 ("Y$l7O$l3U LOS$l2E!!".into(), board::ROSE, 1e-4)
             };
             b.shout(&text, Shout { y, ink, grow, stretch: 0., drift: 0. }, age - 24., 0.);
-            if fight.match_over() {
-                let score = match game.mode {
-                    Mode::TimeAttack => time(game.series.elapsed),
-                    Mode::Survival => format!("{} WINS", game.series.cleared),
-                    _ => String::new(),
-                };
-                b.spaced(MIDDLE, 0, [320., 40. - above], &score);
-                if game.new_record {
-                    b.text(MIDDLE, 0, [320., 68. - above], 1., tone(0x80, 0x6c, 0x43, 0x80), "NEW RECORD!!");
-                }
+            if let Some(&record) = game.series.rival.get(game.series.splits.len().wrapping_sub(1)).filter(|_| timed) {
+                super::result::against(b, 198., "PLAYER TIME", game.series.elapsed, record);
             }
             if cut.holding(fight) && game.mode.versus() {
                 let x = if won { 368. } else { 20. };
@@ -269,8 +269,9 @@ fn scene(game: &Play, b: &Board, fight: &Fight, cut: Cut) {
                 b.spaced(SMALL, 0, [320., 390.], "PRESS START");
             }
         }
-        Shot::Naming | Shot::End | Shot::Ranking(_) => {}
-        Shot::Over(_) => {
+        Shot::Naming | Shot::End | Shot::Ranking(_) | Shot::Result => {}
+        Shot::Over(_) | Shot::Parting(_) => {
+            let age = if let Shot::Parting(since) = cut.shot { age - since as f32 } else { age };
             b.shout("GAME OVER", Shout { y: 340., ink: board::ORANGE, grow: 1e-4, stretch: 0., drift: 0. }, age, 0.);
         }
     }
@@ -356,6 +357,9 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
         } else if let Some(cut) = game.cut {
             if let (Shot::Ranking(_), Some(list)) = (cut.shot, List::of(game.mode, game.variant)) {
                 super::records::ranking(game, &mut b, list, cut.tick)?;
+            } else if let (Shot::Result, Some(list)) = (cut.shot, List::of(game.mode, game.variant)) {
+                corners(&b, game, fight, false);
+                super::result::paint(&mut b, game, list, cut.tick)?;
             } else if let (Shot::Naming, Some(entry)) = (cut.shot, &game.entry) {
                 entry.paint(&b);
             } else if cut.shot == Shot::End {

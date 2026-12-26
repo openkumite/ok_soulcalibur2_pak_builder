@@ -57,6 +57,8 @@ pub(super) struct Records {
     uses: Vec<u32>,
     /// VS Battle's won, lost and drawn matches.
     versus: Vec<[u32; 3]>,
+    /// The ticks each stage of the best run of a Time Attack course ended at.
+    splits: [Vec<u32>; 3],
     pub played: u32,
     // As they were kept until 0.1.0: each fighter's fewest ticks, and Survival's ten best (the fighter and the wins).
     #[serde(skip_serializing)]
@@ -112,6 +114,20 @@ impl Records {
     pub fn sign(&mut self, list: List, fighter: usize, name: &str) {
         if let Some(Some(run)) = self.best[list as usize].get_mut(fighter) {
             name.clone_into(&mut run.name);
+        }
+    }
+    /// The best run of a Time Attack course, stage by stage; before there is one, twenty minutes shared out evenly.
+    pub fn course(&self, variant: usize, stages: u32) -> Vec<u32> {
+        let kept = &self.splits[variant];
+        if kept.len() == stages as usize {
+            return kept.clone();
+        }
+        (1..=stages).map(|n| if n == stages { preset(0).ticks } else { 72_000 * n / stages }).collect()
+    }
+    /// A finished course, kept if it was faster than the best.
+    pub fn finish(&mut self, variant: usize, splits: &[u32]) {
+        if splits.last() < self.course(variant, splits.len() as u32).last() {
+            self.splits[variant] = splits.to_vec();
         }
     }
     pub fn used(&mut self, fighter: usize) {
@@ -410,6 +426,18 @@ mod tests {
         assert_eq!(r.ranking(List::Arcade, |_| true)[0], (13, Run { name: "AB".into(), ..run(72_458, 0) }));
         assert!(!r.enter(List::Survival, 13, run(1, 2)) && r.enter(List::Survival, 13, run(90_000, 4)) && r.enter(List::Survival, 13, run(80_000, 4)));
         assert_eq!([1, 2, 3, 4, 11, 12, 13, 21, 22].map(ordinal).join(" "), "1st 2nd 3rd 4th 11th 12th 13th 21st 22nd");
+    }
+    #[test]
+    fn a_course_keeps_the_splits_of_its_fastest_run() {
+        let mut r = Records::default();
+        // As in the original: 2'30"00 a stage at first.
+        assert_eq!(r.course(0, 8)[..2], [9000, 18_000]);
+        r.finish(0, &[1, 2, 3, 4, 5, 6, 7, 72_459]);
+        assert_eq!(r.course(0, 8)[7], 72_459);
+        let run = [10, 20, 30, 40, 50, 60, 70, 80];
+        r.finish(0, &run);
+        r.finish(0, &[1, 2, 3, 4, 5, 6, 7, 81]);
+        assert_eq!((r.course(0, 8), r.course(1, 8)[0]), (run.to_vec(), 9000));
     }
     #[test]
     fn the_ranking_comes_down_from_the_last_line_to_the_first() {
