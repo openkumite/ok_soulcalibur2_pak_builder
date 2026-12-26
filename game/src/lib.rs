@@ -123,6 +123,8 @@ enum Screen {
     Master,
     Roster,
     Arena,
+    /// Both fighters face to face before a match.
+    Meeting,
     Fight,
 }
 
@@ -159,8 +161,10 @@ struct Play {
     training: practice::Training,
     scene: Option<view::Scene>,
     cut: Option<Cut>,
-    preview: Option<view::Preview<Sdk>>,
-    select: view::Select,
+    select: view::Lineup,
+    /// The place on the reel of arenas; whether it moved down last, and when.
+    spot: usize,
+    rolled: (bool, usize),
     art: hud::Art,
     paused: bool,
     tick: usize,
@@ -282,8 +286,9 @@ impl Play {
             training: Default::default(),
             scene: None,
             cut: None,
-            preview: None,
-            select: view::Select::default(),
+            select: view::Lineup::default(),
+            spot: 1,
+            rolled: (false, 0),
             art: hud::Art::default(),
             paused: false,
             tick: 0,
@@ -349,15 +354,9 @@ impl Play {
         }
         Ok(game)
     }
-    fn stage_model(&mut self, r: &Sdk) -> Result<()> {
-        let id = STAGES[self.stage];
-        if self.preview.as_ref().is_none_or(|p| p.id != id) {
-            self.preview = Some(view::Preview::load(&self.root, r, id, self.polished)?);
-        }
-        Ok(())
-    }
-    fn start_bout(&mut self) -> Result<Fight> {
-        if self.series.teams[0].is_empty() || self.screen != Screen::Fight {
+    /// Who fights next. A series begins with it, but for a next bout.
+    fn line_up(&mut self) -> Result<()> {
+        if self.series.teams[0].is_empty() || !matches!(self.screen, Screen::Fight | Screen::Meeting) {
             let picks = std::array::from_fn(|i| Pick { fighter: self.picks[i], outfit: self.outfits[i] });
             self.series.begin(self.mode, picks, self.names.len(), self.team_size);
             if self.mode == Mode::TimeAttack && self.variant == 2 {
@@ -369,6 +368,25 @@ impl Play {
             self.picks[seat] = pick.fighter;
             self.outfits[seat] = pick.outfit;
         }
+        Ok(())
+    }
+    /// The next bout, by the VS screen when its fighters are new.
+    fn meet(&mut self) -> Result<()> {
+        let chosen = self.screen == Screen::Roster;
+        self.line_up()?;
+        if self.skip_intro || self.mode == Mode::WeaponMaster || self.series.current != [0, 0] || (self.mode == Mode::Survival && self.series.cleared > 0) {
+            return self.start(&Sdk::default());
+        }
+        self.fight = None;
+        self.scene = None;
+        self.cut = None;
+        self.screen = Screen::Meeting;
+        // The chosen fighter comes near first.
+        self.entered = self.tick + if chosen { CHOSEN } else { 0 };
+        Ok(())
+    }
+    fn start_bout(&mut self) -> Result<Fight> {
+        self.line_up()?;
         let weapon = if self.mode == Mode::WeaponMaster { self.campaign.profile.weapon(self.picks[0]) } else { 0 };
         let mut fight = Fight::equipped(&self.root, self.picks, STAGES[self.stage], [weapon, 0])?;
         fight.training = self.mode == Mode::Practice;
@@ -393,8 +411,8 @@ impl Play {
     }
     fn start(&mut self, r: &Sdk) -> Result<()> {
         let fight = self.start_bout()?;
-        self.stage_model(r)?;
-        let scene = view::Scene::load(&self.root, r, self.preview.take().context("missing stage")?, &fight, self.outfits)?;
+        let arena = view::Preview::load(&self.root, r, STAGES[self.stage], self.polished)?;
+        let scene = view::Scene::load(&self.root, r, arena, &fight, self.outfits)?;
         // Play the full entrance for fresh lineups, keeping rapid
         // replacement bouts and Survival streaks moving.
         self.cut = if self.skip_intro || self.series.current != [0, 0] || (self.mode == Mode::Survival && self.series.cleared > 0) { None } else { Cut::opening(self.mode, self.tick) };
@@ -411,6 +429,7 @@ impl Play {
         self.versus.is_some()
     }
     fn leave(&mut self) {
+        self.select = view::Lineup::default();
         self.scene = None;
         self.cut = None;
         self.fight = None;
@@ -658,7 +677,8 @@ impl Play {
                             }
                             if !self.fixed_stage && (self.mode.single() || !self.settings.stages) {
                                 // The original's order of arenas is not known; the last two of Arcade are kept for it.
-                                self.stage = self.tick % STAGES.len();
+                                self.spot = 0;
+                                self.arena();
                                 return true;
                             }
                             self.screen = Screen::Arena
@@ -667,14 +687,27 @@ impl Play {
                 }
             }
             Screen::Arena => {
-                self.stage = advance(self.stage, STAGES.len(), 1);
+                let (confirm, back) = (menu::confirms(key), menu::backs(key));
+                if matches!(key, Key::Up | Key::Down) {
+                    self.roll(key == Key::Down);
+                }
                 if back {
                     self.series = Series::default();
                     self.ready = [false; 2];
                     self.roster()
                 }
                 if confirm {
+                    if !self.fixed_stage {
+                        self.arena();
+                    }
                     return true;
+                }
+            }
+            Screen::Meeting => {
+                if back {
+                    self.leave();
+                } else {
+                    return confirm && self.tick > self.entered + 20;
                 }
             }
             Screen::Fight => {
@@ -718,25 +751,26 @@ impl Play {
         }
         false
     }
-    /// The fighters of the select screen, each a moment after the cursor rests on them.
+    /// The fighters of the select screens and the VS screen.
     fn standing(&mut self, r: &Sdk) -> Result<Option<kumite_sdk::scene::Scene>> {
-        if self.screen != Screen::Roster {
-            self.select = view::Select::default();
+        if !matches!(self.screen, Screen::Roster | Screen::Arena | Screen::Meeting) {
+            self.select = view::Lineup::default();
             return Ok(None);
         }
+        let chosen = self.screen != Screen::Roster;
+        let (first, meeting) = (self.ready[0] || chosen, self.screen == Screen::Meeting && self.tick >= self.entered);
         for seat in 0..2 {
-            let none = self.random[seat] || (seat == 1 && self.mode.single());
-            self.select.point(seat, (!none).then_some((self.picks[seat], self.outfits[seat])), self.tick);
+            let shown = seat == 0 || meeting || self.mode.versus() || (first && !self.mode.single());
+            let who = (shown && (chosen || !self.random[seat])).then_some((self.picks[seat], self.outfits[seat]));
+            self.select.point(seat, who, self.ready[seat] || chosen, self.tick);
+        }
+        if meeting {
+            return self.select.versus(&self.root, r, menu::meeting(self.mode, self.series.cleared), self.tick - self.entered).map(Some);
         }
         self.select.scene(&self.root, r, self.tick, menu::flames(self.mode)).map(Some)
     }
     fn draw(&mut self, size: [f32; 2]) -> Result<()> {
         let r = Sdk { aspect: size[0] / size[1] };
-        if self.screen == Screen::Arena {
-            self.stage_model(&r)?;
-        } else {
-            self.preview = None;
-        }
         let camera = if let (Some(fight), Some(scene)) = (&self.fight, &mut self.scene) {
             let (state, progress) = self.replay.current().map_or((fight, None), |(f, t)| (f, Some(t)));
             let speech = self.cut.map_or(0., |c| voices::Bank::speech(&self.voices, c, state));
@@ -753,14 +787,16 @@ impl Play {
             p.text(at, Align2::CENTER_CENTER, &text, font, Color32::WHITE);
         }
         p.show();
-        kumite_sdk::scene::show(match (camera, &self.scene, &self.preview) {
-            (Some(camera), Some(scene), _) => Some(scene.draw(camera)),
-            (_, _, Some(arena)) => Some(arena.draw(self.tick)),
+        kumite_sdk::scene::show(match (camera, &self.scene) {
+            (Some(camera), Some(scene)) => Some(scene.draw(camera)),
             _ => standing,
         });
         Ok(())
     }
 }
+/// The ticks a chosen fighter is seen near before the VS screen, and those of the VS screen.
+const CHOSEN: usize = 50;
+const MEETING: usize = 170;
 /// What both players of a match must have the same.
 fn fingerprint(game: &Play) -> Result<u64> {
     let stage = STAGES[game.stage];
@@ -842,8 +878,11 @@ impl Play {
             voices::quiet();
         }
         if self.choose(side, key) {
-            // (the picture's shape matters only when it is drawn)
-            self.start(&Sdk::default())?;
+            if self.screen == Screen::Meeting {
+                self.start(&Sdk::default())?;
+            } else {
+                self.meet()?;
+            }
         }
         Ok(true)
     }
@@ -860,7 +899,7 @@ impl Play {
             } else {
                 match self.screen {
                     Screen::Title | Screen::Mode | Screen::Settings | Screen::Records => 1,
-                    Screen::Master | Screen::TeamSize | Screen::Roster | Screen::Arena => 2,
+                    Screen::Master | Screen::TeamSize | Screen::Roster | Screen::Arena | Screen::Meeting => 2,
                     Screen::Fight => battle_music(STAGES[self.stage]),
                 }
             };
@@ -872,6 +911,10 @@ impl Play {
     fn update(&mut self, input: &Input) -> Result<()> {
         if input.blurred && self.screen == Screen::Fight && !self.live() {
             self.paused = true;
+        }
+        // (the picture's shape matters only when it is drawn)
+        if self.screen == Screen::Meeting && self.tick >= self.entered + MEETING {
+            self.start(&Sdk::default())?;
         }
         if self.screen == Screen::Fight && self.fight.is_none() {
             self.start(&Sdk::default())?;
@@ -1214,6 +1257,29 @@ mod mode_tests {
         assert!(!g.next_bout());
         assert!(g.screen == Screen::Master && !g.campaign.profile.done(0));
         assert_eq!(g.picks[0], hero);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires OK_SC2"]
+    fn fighters_meet_before_a_match() -> Result<()> {
+        let mut g = game(Mode::Practice)?;
+        g.choose(0, Key::Start);
+        g.choose(0, Key::Start);
+        assert!(g.screen == Screen::Arena);
+        g.choose(0, Key::Down);
+        assert!(g.choose(0, Key::Start) && STAGES[g.stage] == menu::REEL[2].1);
+        g.meet()?;
+        assert!(g.screen == Screen::Meeting && g.entered == g.tick && !g.series.teams[1].is_empty());
+        assert!(!g.choose(0, Key::Start));
+        g.tick += 30;
+        assert!(g.choose(0, Key::Start));
+        g.choose(0, Key::Back);
+        assert!(g.screen == Screen::Roster && g.series.teams[1].is_empty());
+        // Straight into the fight when the scenes are skipped.
+        g.skip_intro = true;
+        g.mode = Mode::Arcade;
+        g.meet()?;
+        assert!(g.screen == Screen::Fight);
         Ok(())
     }
     #[test]
