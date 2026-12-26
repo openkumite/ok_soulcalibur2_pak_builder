@@ -1,5 +1,6 @@
 //! Soulcalibur II as a game pak: menus, modes, cinematics, matches and their picture. The match's rules are
 //! `crate::rules`; the disc's data is the pak's `assets`.
+mod board;
 mod cinema;
 mod cloth;
 mod correctives;
@@ -10,6 +11,7 @@ mod hair;
 mod hud;
 mod light;
 mod master;
+mod menu;
 mod performance;
 mod portrait;
 mod practice;
@@ -68,18 +70,26 @@ fn bits(p: Pad) -> u16 {
 struct Records {
     /// Each fighter's fewest ticks.
     time_attack: Vec<(u32, String)>,
+    alternative: Vec<(u32, String)>,
+    extreme: Vec<(u32, String)>,
     /// The fighter and the wins, best first.
     survival: Vec<(usize, u32, String)>,
 }
 impl Records {
     fn load(fighters: usize) -> Self {
         let mut r: Self = saved("records");
-        r.time_attack.resize(fighters, (u32::MAX, String::new()));
+        for best in [&mut r.time_attack, &mut r.alternative, &mut r.extreme] {
+            best.resize(fighters, (u32::MAX, String::new()));
+        }
         r.survival.resize(10, (0, 0, String::new()));
         r
     }
-    fn time_attack(&mut self, fighter: usize, ticks: u32) -> bool {
-        let Some(best) = self.time_attack.get_mut(fighter).filter(|r| ticks < r.0) else { return false };
+    /// Time Attack's Standard, Alternative and Extreme.
+    fn times(&self, variant: usize) -> &[(u32, String)] {
+        [&self.time_attack, &self.alternative, &self.extreme][variant]
+    }
+    fn time_attack(&mut self, variant: usize, fighter: usize, ticks: u32) -> bool {
+        let Some(best) = [&mut self.time_attack, &mut self.alternative, &mut self.extreme][variant].get_mut(fighter).filter(|r| ticks < r.0) else { return false };
         *best = (ticks, "   ".into());
         true
     }
@@ -107,6 +117,8 @@ impl Rollback for Bout {
 enum Screen {
     Title,
     Mode,
+    Settings,
+    Records,
     TeamSize,
     Master,
     Roster,
@@ -120,6 +132,18 @@ struct Play {
     names: Vec<String>,
     screen: Screen,
     mode: Mode,
+    /// Time Attack's kind.
+    variant: usize,
+    menu: menu::Menu,
+    settings: menu::Settings,
+    /// The row chosen on a page of the menu.
+    row: usize,
+    /// The tick the select screen opened at.
+    entered: usize,
+    /// The cursor is on "?".
+    random: [bool; 2],
+    /// The command line named the arena.
+    fixed_stage: bool,
     campaign: master::Campaign,
     cpu_level: usize,
     picks: [usize; 2],
@@ -136,6 +160,7 @@ struct Play {
     scene: Option<view::Scene>,
     cut: Option<Cut>,
     preview: Option<view::Preview<Sdk>>,
+    select: view::Select,
     art: hud::Art,
     paused: bool,
     tick: usize,
@@ -149,7 +174,6 @@ struct Play {
     name: Option<Clip>,
     cue: Option<usize>,
     cinema: Option<Box<cinema::Player>>,
-    reel: usize,
     track: soundtrack::Background,
     demo: Option<Demo>,
 }
@@ -236,6 +260,13 @@ impl Play {
             names,
             screen,
             mode,
+            variant: 0,
+            menu: menu::Menu::at(mode, 0),
+            settings: menu::Settings::load(),
+            row: 0,
+            entered: 0,
+            random: [false; 2],
+            fixed_stage: opt("--arena").is_some(),
             cpu_level: cpu_level.unwrap_or_default(),
             picks,
             unlock_all,
@@ -252,6 +283,7 @@ impl Play {
             scene: None,
             cut: None,
             preview: None,
+            select: view::Select::default(),
             art: hud::Art::default(),
             paused: false,
             tick: 0,
@@ -264,7 +296,6 @@ impl Play {
             name: None,
             cue: None,
             cinema: None,
-            reel: 0,
             track: Default::default(),
             demo: None,
         };
@@ -329,6 +360,9 @@ impl Play {
         if self.series.teams[0].is_empty() || self.screen != Screen::Fight {
             let picks = std::array::from_fn(|i| Pick { fighter: self.picks[i], outfit: self.outfits[i] });
             self.series.begin(self.mode, picks, self.names.len(), self.team_size);
+            if self.mode == Mode::TimeAttack && self.variant == 2 {
+                self.series.stages = 16;
+            }
             self.new_record = false;
         }
         for (seat, pick) in self.series.entrants().context("missing team member")?.into_iter().enumerate() {
@@ -341,12 +375,16 @@ impl Play {
         if fight.training {
             self.training = practice::Training::new(&fight);
         }
-        fight.cpu_profile(self.cpu_level.checked_sub(1).unwrap_or(4 + self.series.cleared.min(5) as usize));
-        if self.mode.one_round() {
-            fight.target_wins = 1;
+        // (two apart have the same rules whatever each has chosen)
+        let chosen = if self.live() { &menu::Settings::default() } else { &self.settings };
+        // How the levels' names map to the ten profiles is provisional.
+        let level = [2, 4, 5, 6, 7, 9][chosen.level(self.mode, self.variant)];
+        fight.cpu_profile(self.cpu_level.checked_sub(1).unwrap_or(level + self.series.cleared.min(5) as usize));
+        if self.mode != Mode::WeaponMaster {
+            (fight.target_wins, fight.life, fight.limit) = chosen.rules(self.mode, self.variant);
         }
         for (actor, life) in fight.actors.iter_mut().zip(self.series.life) {
-            actor.life = life;
+            actor.life = life * fight.life / rules::LIFE;
         }
         if self.mode == Mode::WeaponMaster {
             self.campaign.configure(&mut fight, self.cpu_level == 0);
@@ -394,7 +432,21 @@ impl Play {
                 self.pick(i, default);
             }
         }
+        self.random = [false; 2];
+        self.entered = self.tick;
         self.screen = Screen::Roster;
+    }
+    /// A mode was chosen in the menu.
+    fn begin_mode(&mut self) {
+        self.ready = [false; 2];
+        self.series = Series::default();
+        self.default_second_outfit();
+        self.team_size = self.team_size.min(self.mode.max_team());
+        if self.mode.team() {
+            self.screen = Screen::TeamSize;
+        } else {
+            self.roster();
+        }
     }
     // Selecting a mode in the menu can change the default even if
     // neither player moved their cursor. Keep explicit player choices.
@@ -422,7 +474,13 @@ impl Play {
         self.ready[seat] = self.series.teams[seat].len() == self.team_size;
         if !self.ready[seat] {
             let cursor = roster::GRID.iter().position(|&id| id == pick.fighter).unwrap_or(0);
-            let next = roster::GRID.iter().cycle().skip(cursor + 1).take(roster::GRID.len()).copied().find(|&id| self.available(id) && self.series.teams[seat].iter().all(|p| p.fighter != id));
+            let next = roster::GRID
+                .iter()
+                .cycle()
+                .skip(cursor + 1)
+                .take(roster::GRID.len())
+                .copied()
+                .find(|&id| id != roster::RANDOM && self.available(id) && self.series.teams[seat].iter().all(|p| p.fighter != id));
             if let Some(id) = next {
                 self.pick(seat, id);
             }
@@ -436,12 +494,12 @@ impl Play {
             return;
         }
         let wins = self.series.cleared.saturating_add(1);
-        if fight.result != Some(0) || (self.mode == Mode::TimeAttack && wins != 8) {
+        if fight.result != Some(0) || (self.mode == Mode::TimeAttack && wins != self.series.stages) {
             return;
         }
         let records = &mut self.records;
         let improved = if self.mode == Mode::TimeAttack {
-            records.time_attack(self.picks[0], self.series.elapsed)
+            records.time_attack(self.variant, self.picks[0], self.series.elapsed)
         } else {
             if records.survival.first().is_some_and(|v| v.1 >= wins) {
                 return;
@@ -469,7 +527,7 @@ impl Play {
             return self.mission_result(winner == 0, fight.actors[0].life, fight.time_limit().saturating_sub(fight.time));
         }
         let cleared = self.series.cleared;
-        if !self.series.advance(winner, fight.actors[winner].life) {
+        if !self.series.advance(winner, (fight.actors[winner].life * rules::LIFE + fight.life - 1) / fight.life) {
             let finale = self.mode == Mode::Arcade && self.series.cleared == 8 && winner == 0;
             let hero = self.picks[0];
             self.leave();
@@ -515,37 +573,13 @@ impl Play {
         let s = side.min(1);
         match self.screen {
             Screen::Title => {
-                if matches!(key, Key::Left | Key::Right) {
-                    self.reel = 1 - self.reel;
-                }
-                if key == Key::Button(3) {
-                    self.cinema = cinema::Player::new(&self.root, cinema::Item::Movie(self.reel)).ok();
-                }
                 if confirm {
-                    self.screen = Screen::Mode
+                    self.screen = Screen::Mode;
                 }
             }
-            Screen::Mode => {
-                if matches!(key, Key::Left | Key::Right) && !matches!(self.mode, Mode::Practice | Mode::Versus | Mode::VersusTeam) {
-                    self.cpu_level = advance(self.cpu_level, 11, 1);
-                } else {
-                    self.mode = Mode::ALL[advance(self.mode as usize, Mode::ALL.len(), 1)];
-                }
-                if confirm {
-                    self.ready = [false; 2];
-                    self.series = Series::default();
-                    self.default_second_outfit();
-                    self.team_size = self.team_size.min(self.mode.max_team());
-                    if self.mode.team() {
-                        self.screen = Screen::TeamSize;
-                    } else {
-                        self.roster();
-                    }
-                }
-                if back {
-                    self.screen = Screen::Title;
-                }
-            }
+            Screen::Mode => self.mode_key(key),
+            Screen::Settings => self.settings_key(key),
+            Screen::Records => self.records_key(key),
             Screen::Master => return self.master_menu(key),
             Screen::TeamSize => {
                 self.team_size = 2 + advance(self.team_size - 2, self.mode.max_team() - 1, 1);
@@ -557,6 +591,7 @@ impl Play {
                 }
             }
             Screen::Roster => {
+                let (confirm, back) = (menu::confirms(key), menu::backs(key));
                 let seat = if self.mode.versus() { s } else { usize::from(self.ready[0]) };
                 if back {
                     if self.mode.team() {
@@ -579,11 +614,15 @@ impl Play {
                 } else if !self.ready[seat] {
                     if key == Key::Button(0) {
                         self.p2_outfit_selected |= seat == 1;
+                        if self.random[seat] {
+                            return false;
+                        }
                         self.outfits[seat] = (self.outfits[seat] + 1) % costume_count(&self.root, self.picks[seat]);
                         return false;
                     }
-                    self.pick(seat, roster::navigate(self.picks[seat], key, |n| self.available(n)));
+                    self.point(seat, key);
                     if confirm {
+                        self.draw_lot(seat);
                         let chosen = self.picks[seat];
                         if self.mode.team() {
                             let len = self.series.teams[seat].len();
@@ -616,6 +655,11 @@ impl Play {
                                     self.picks[i] = lead.fighter;
                                     self.outfits[i] = lead.outfit;
                                 }
+                            }
+                            if !self.fixed_stage && (self.mode.single() || !self.settings.stages) {
+                                // The original's order of arenas is not known; the last two of Arcade are kept for it.
+                                self.stage = self.tick % STAGES.len();
+                                return true;
                             }
                             self.screen = Screen::Arena
                         }
@@ -674,6 +718,18 @@ impl Play {
         }
         false
     }
+    /// The fighters of the select screen, each a moment after the cursor rests on them.
+    fn standing(&mut self, r: &Sdk) -> Result<Option<kumite_sdk::scene::Scene>> {
+        if self.screen != Screen::Roster {
+            self.select = view::Select::default();
+            return Ok(None);
+        }
+        for seat in 0..2 {
+            let none = self.random[seat] || (seat == 1 && self.mode.single());
+            self.select.point(seat, (!none).then_some((self.picks[seat], self.outfits[seat])), self.tick);
+        }
+        self.select.scene(&self.root, r, self.tick, menu::flames(self.mode)).map(Some)
+    }
     fn draw(&mut self, size: [f32; 2]) -> Result<()> {
         let r = Sdk { aspect: size[0] / size[1] };
         if self.screen == Screen::Arena {
@@ -688,6 +744,7 @@ impl Play {
         } else {
             None
         };
+        let standing = self.standing(&r)?;
         let p = Painter::new(size);
         hud::paint(self, &p)?;
         if let Some(text) = self.versus.as_ref().map(|v| v.status().text).filter(|t| !t.is_empty()) {
@@ -699,7 +756,7 @@ impl Play {
         kumite_sdk::scene::show(match (camera, &self.scene, &self.preview) {
             (Some(camera), Some(scene), _) => Some(scene.draw(camera)),
             (_, _, Some(arena)) => Some(arena.draw(self.tick)),
-            _ => None,
+            _ => standing,
         });
         Ok(())
     }
@@ -802,7 +859,7 @@ impl Play {
                 75
             } else {
                 match self.screen {
-                    Screen::Title | Screen::Mode => 1,
+                    Screen::Title | Screen::Mode | Screen::Settings | Screen::Records => 1,
                     Screen::Master | Screen::TeamSize | Screen::Roster | Screen::Arena => 2,
                     Screen::Fight => battle_music(STAGES[self.stage]),
                 }
@@ -1047,17 +1104,14 @@ mod mode_tests {
         let mut g = Play::new(&root, &["--cpu-level".into(), "10".into()])?;
         g.choose(0, Key::Start);
         assert_eq!(g.cpu_level, 10);
-        g.choose(0, Key::Right);
-        assert_eq!(g.cpu_level, 0);
-        g.choose(0, Key::Left);
-        assert_eq!(g.cpu_level, 10);
-        assert_eq!(g.mode, Mode::Arcade);
+        g.choose(0, Key::Start);
+        assert_eq!((g.cpu_level, g.mode), (10, Mode::Arcade));
         Ok(())
     }
     fn game(mode: Mode) -> Result<Play> {
         let root = PathBuf::from(std::env::var_os("OK_SC2").context("set OK_SC2")?);
         let mut g = Play::new(&root, &[])?;
-        g.mode = mode;
+        g.menu = menu::Menu::at(mode, 0);
         g.unlock_all = true;
         g.choose(0, Key::Start);
         assert!(g.screen == Screen::Mode);

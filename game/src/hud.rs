@@ -1,4 +1,7 @@
-use super::{data, portrait, Mode, Play, Screen, Series, STAGES};
+use super::{
+    board::{self, Letters, Shown},
+    data, menu, portrait, Mode, Play, Screen, Series, STAGES,
+};
 use crate::rules::{data::Level, Fight, Impact, LIFE};
 use anyhow::{Context, Result};
 use kumite_sdk::ui::{pos2, vec2, Align2, Color32 as C, FontId, Painter, Pos2, Rect, Texture, TextureId};
@@ -10,8 +13,33 @@ pub struct Art {
     images: BTreeMap<usize, Texture>,
     rendered: BTreeMap<usize, Texture>,
     battle: Option<Vec<Texture>>,
+    /// By record, section and place in its bank.
+    pictures: BTreeMap<(usize, usize, usize), Texture>,
+    ramp: Option<Texture>,
+    /// Some(None): the pack has none.
+    letters: Option<Option<Letters>>,
 }
 impl Art {
+    pub fn write(&mut self, root: &Path) {
+        self.letters.get_or_insert_with(|| Letters::read(root));
+    }
+    pub fn letters(&self) -> Option<&Letters> {
+        self.letters.as_ref()?.as_ref()
+    }
+    pub fn picture(&mut self, root: &Path, record: usize, section: usize, index: usize) -> Result<Shown> {
+        let entry = match self.pictures.entry((record, section, index)) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                let (size, rgba) = board::decode(root, record, section, index)?;
+                e.insert(Texture::new(size, true, &rgba))
+            }
+        };
+        Ok((entry.id(), entry.size()))
+    }
+    /// White, from clear to whole.
+    pub fn ramp(&mut self) -> TextureId {
+        self.ramp.get_or_insert_with(|| Texture::new([256, 1], true, &(0..=255).flat_map(|a| [255, 255, 255, a]).collect::<Vec<u8>>())).id()
+    }
     fn battle(&mut self, root: &Path) -> Result<&[Texture]> {
         if self.battle.is_none() {
             let bytes = data::record(root, 2, 5)?;
@@ -87,6 +115,10 @@ const NAMES: [(usize, usize, usize); 24] = [
     (120, 11, 226),
     (120, 8, 209),
 ];
+/// As the original writes a time.
+pub(super) fn time(t: u32) -> String {
+    format!("{}'{:02}\"{:02}", t / 3600, t / 60 % 60, t % 60 * 100 / 60)
+}
 fn clock(t: u32) -> String {
     format!("{:02}:{:02}.{:02}", t / 3600, t / 60 % 60, t % 60 * 100 / 60)
 }
@@ -112,7 +144,7 @@ fn battle(p: &Painter, screen: Rect, fight: &Fight, art: &[Texture], run: &Serie
         image(0, [0., 0., 100., 42.], side(outside - 100., outside, 27., 69.), right);
         image(0, [100., 0., 220., 42.], side(98., outside - 100., 27., 69.), right);
         image(0, [220., 0., 264., 42.], side(54., 98., 27., 69.), right);
-        let ratio = (actor.life as f32 / fight.mission.as_ref().map_or(LIFE, |m| m.max_life[id]) as f32).clamp(0., 1.);
+        let ratio = (actor.life as f32 / fight.mission.as_ref().map_or(fight.life, |m| m.max_life[id]) as f32).clamp(0., 1.);
         if ratio > 0. {
             image(if ratio <= 0.25 { 3 } else { 2 }, [1., 0., 14., 16.], side(57., 57. + (outside - 68.) * ratio, 30., 47.), right);
         }
@@ -128,7 +160,8 @@ fn battle(p: &Painter, screen: Rect, fight: &Fight, art: &[Texture], run: &Serie
         }
     }
     image(1, [0., 0., 136., 62.], [-68., 9., 68., 71.], false);
-    text(p, at(0., 39.), 39. * s, &format!("{:02}", fight.time_limit().saturating_sub(fight.time).div_ceil(60)), C::from_rgb(215, 230, 255));
+    let seconds = if fight.time_limit() == usize::MAX { "--".into() } else { format!("{:02}", fight.time_limit().saturating_sub(fight.time).div_ceil(60)) };
+    text(p, at(0., 39.), 39. * s, &seconds, C::from_rgb(215, 230, 255));
     let inset = if crate::touch() { (half * 0.46).min(201.) } else { 140. };
     text(p, at(half - inset, 14.), 17. * s, mode.label(), C::WHITE);
     let desc = match mode {
@@ -211,6 +244,13 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
         player.paint(p);
         return Ok(());
     }
+    match game.screen {
+        Screen::Mode => return menu::mode(game, p),
+        Screen::Settings => return menu::settings(game, p),
+        Screen::Records => return menu::records(game, p),
+        Screen::Roster => return menu::select(game, p),
+        _ => {}
+    }
     let touch = crate::touch();
     let mut screen = p.screen;
     if touch && game.fight.is_some() && game.cut.is_none() {
@@ -241,7 +281,7 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
                 Shot::Entrance(i) => &game.names[game.picks[i]],
                 Shot::Victory(i) => &format!("{}    WINS", game.names[game.picks[i]]),
             };
-            if let Some(line) = super::voices::Bank::subtitle(&game.voices, cut, fight) {
+            if let Some(line) = super::voices::Bank::subtitle(&game.voices, cut, fight).filter(|_| game.settings.subtitle) {
                 let width = (line.chars().count() as f32 * 16. + 112.).clamp(480., 1230.);
                 p.rect_filled(rect(640., 590., width, 49.), 3., C::from_black_alpha(160));
                 label(640., 590., 28.0_f32.min(1740. / line.len().max(1) as f32), line, C::WHITE);
@@ -415,7 +455,6 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
         p.rect_filled(screen, 0., INK);
         let background = match game.screen {
             Screen::Title => 12,
-            Screen::Mode => 21,
             _ => 20,
         };
         let image = game.art.image(&game.root, background)?;
@@ -424,41 +463,8 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
     }
     match game.screen {
         Screen::Title => {
-            label(640., 655., 21., if game.reel == 0 { "‹   CONSOLE OPENING   ›" } else { "‹   ARCADE OPENING   ›" }, GOLD);
-            label(640., 684., 17., "GUARD    PLAY MOVIE", C::WHITE);
             if game.tick % 90 < 74 {
                 label(640., 475., 32., "PRESS START", GOLD)
-            }
-        }
-        Screen::Mode => {
-            label(640., 72., 38., "MODE SELECT", GOLD);
-            for (i, mode) in Mode::ALL.into_iter().enumerate() {
-                let y = 135. + i as f32 * 54.;
-                let selected = mode == game.mode;
-                let frame = rect(640., y, 495., 51.);
-                p.rect_filled(frame, 2., if selected { GOLD } else { EDGE });
-                p.rect_filled(frame.shrink(2. * s), 1., if selected { C::from_rgb(31, 76, 135) } else { C::from_black_alpha(192) });
-                label(640., y, 27., mode.label(), if selected { GOLD } else { C::WHITE });
-            }
-            let hint = match game.mode {
-                Mode::Arcade => "Single player  ·  Eight opponents",
-                Mode::Versus => "Two players  ·  Local match",
-                Mode::Practice => "Practice  ·  Unlimited time",
-                Mode::Watch => "Watch two CPU opponents",
-                Mode::WeaponMaster => "Choose a fighter, clear missions and collect weapons",
-                Mode::TimeAttack => "Clear eight stages as quickly as possible",
-                Mode::Survival => "Defeat consecutive opponents with one life bar",
-                Mode::Team => "Build a team of two or three and face eight CPU teams",
-                Mode::VersusTeam => "Two players  ·  Choose up to eight fighters per side",
-            };
-            label(640., 612., 22., hint, C::WHITE);
-            if !matches!(game.mode, Mode::Practice | Mode::Versus | Mode::VersusTeam) {
-                let level = if game.cpu_level == 0 { "AUTO".to_string() } else { game.cpu_level.to_string() };
-                label(640., 644., 20., &format!("‹    CPU LEVEL    {level}    ›"), GOLD);
-            }
-            if game.mode == Mode::Survival {
-                let best = game.records.survival.first().map_or(0, |v| v.1);
-                label(640., 671., 19., &format!("BEST    {best} WINS"), GOLD);
             }
         }
         Screen::Master => {
@@ -565,103 +571,6 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
             label(640., 365., 68., &format!("‹     {}     ›", game.team_size), GOLD);
             label(640., 570., 23., "Select team size and press Start", C::WHITE);
         }
-        Screen::Roster => {
-            label(640., 62., 36., if game.mode.team() { "TEAM SELECT" } else { "CHARACTER SELECT" }, GOLD);
-            if game.mode == Mode::TimeAttack
-                && let Some((time, _)) = game.records.time_attack.get(game.picks[0])
-                && *time != u32::MAX
-            {
-                label(1048., if touch { 231. } else { 367. }, 23., &format!("BEST    {}", clock(*time)), GOLD);
-            }
-            for (cell, &i) in super::roster::GRID.iter().enumerate() {
-                let x = 470.5 + (cell % 4) as f32 * 113.;
-                let y = 136. + (cell / 4) as f32 * 81.;
-                let frame = rect(x, y, 108., 78.);
-                p.rect_filled(frame, 2., EDGE);
-                p.rect_filled(frame.shrink(2. * s), 1., INK);
-                if !game.available(i) {
-                    label(x, y, 26., "?", EDGE);
-                    continue;
-                }
-                let (img, crop) = game.art.face(&game.root, i)?;
-                p.image(img, frame.shrink(3. * s), crop, C::WHITE);
-                for (seat, &color) in TEAM.iter().enumerate() {
-                    if game.picks[seat] == i && (seat == 0 || !game.mode.single()) {
-                        let dx = if seat == 0 { -35. } else { 35. };
-                        p.rect_stroke(frame.shrink(seat as f32 * 4. * s), 1., 4. * s, color);
-                        p.rect_filled(rect(x + dx, y - 24., 32., 22.), 1., INK);
-                        label(x + dx, y - 24., 17., if seat == 0 { "1P" } else { "2P" }, color);
-                    }
-                }
-            }
-            for (i, &slot) in game.picks.iter().enumerate() {
-                let x = if i == 0 { 232. } else { 1048. };
-                if i == 1 && game.mode.single() {
-                    label(x, if touch { 181. } else { 318. }, 32., game.mode.label(), GOLD);
-                    continue;
-                }
-                let (img, crop) = game.art.face(&game.root, slot)?;
-                let panel = if touch { rect(x, 149., 180., 135.) } else { rect(x, 304., 284., 214.) };
-                p.rect_filled(panel.expand(3. * s), 2., TEAM[i]);
-                p.rect_filled(panel, 2., INK);
-                p.image(img, panel, crop, C::WHITE);
-                label(x, if touch { 247. } else { 449. }, 30., &game.names[slot], GOLD);
-                let status = if game.ready[i] { "READY".to_owned() } else { format!("COSTUME   {}", game.outfits[i] + 1) };
-                label(x, if touch { 280. } else { 486. }, 19., &status, C::WHITE);
-            }
-            if game.mode.team() {
-                let both = game.mode.versus();
-                for i in 0..=usize::from(both) {
-                    let x = match (both, touch) {
-                        (false, _) => 640.,
-                        (true, true) => 518. + 244. * i as f32,
-                        (true, false) => 331. + 618. * i as f32,
-                    };
-                    let team = &game.series.teams[i];
-                    let chosen = team.iter().any(|c| c.fighter == game.picks[i]);
-                    let status = if game.ready[i] {
-                        "READY"
-                    } else if chosen {
-                        "ALREADY ON TEAM"
-                    } else {
-                        &game.names[game.picks[i]]
-                    };
-                    let compact = touch && both;
-                    let caption = if compact {
-                        let prompt = if chosen || game.ready[i] { status } else { "" };
-                        format!("{}P  {}/{}  {}", i + 1, team.len(), game.team_size, prompt)
-                    } else {
-                        format!("{}P    {} / {}   ·   {}", i + 1, team.len(), game.team_size, status)
-                    };
-                    label(x, 603., if compact { 16. } else { 22. }, &caption, TEAM[i]);
-                    let space = if both { 223. } else { 450. };
-                    let scale = if touch { (space / (68. * game.team_size as f32)).min(1.) } else { 1. };
-                    for j in 0..game.team_size {
-                        let dst = rect(x + (j as f32 - (game.team_size - 1) as f32 * 0.5) * 68. * scale, 643., 64. * scale, 46. * scale);
-                        p.rect_filled(dst, 2., TEAM[i]);
-                        p.rect_filled(dst.shrink(1.5 * s), 2., INK);
-                        if let Some(member) = team.get(j) {
-                            let (img, crop) = game.art.face(&game.root, member.fighter)?;
-                            p.image(img, dst.shrink(2. * s), crop, C::WHITE);
-                        }
-                    }
-                }
-                label(
-                    640.,
-                    697.,
-                    17.,
-                    if touch {
-                        "Start   Add     ·     Back   Undo     ·     Square   Costume"
-                    } else {
-                        "Start   Add fighter       ·       Back   Undo       ·       First attack   Change costume"
-                    },
-                    C::WHITE,
-                );
-            } else {
-                label(640., 629., 25., game.mode.label(), GOLD);
-                label(640., 681., 19., if touch { "Square   Costume      ·      Start   Confirm" } else { "Square / first attack   Change costume      ·      Start   Confirm" }, C::WHITE);
-            }
-        }
         Screen::Arena => {
             p.rect_filled(rect(640., 57., 1280., 114.), 0., C::from_black_alpha(185));
             label(640., 43., 35., "STAGE SELECT", GOLD);
@@ -670,7 +579,7 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
             label(640., 630., 38., &format!("‹   ARENA {:02} / {}   ›", game.stage + 1, STAGES.len()), GOLD);
             label(640., 681., 22., "Choose arena and press Start", C::WHITE);
         }
-        Screen::Fight => {}
+        Screen::Mode | Screen::Settings | Screen::Records | Screen::Roster | Screen::Fight => {}
     }
     Ok(())
 }

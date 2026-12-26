@@ -8,7 +8,7 @@ The converter also creates an offline gallery. Open its `index.html` to inspect 
 
 ## Playing
 
-Press Start, choose a mode and select a fighter. On the roster, use the first attack button (Square, or F for player one) to cycle full-detail costumes. Press Start to confirm. Player two defaults to the second costume when available. In Versus, both players can select at once. In Practice and Watch, select both fighters in turn. Choose an arena with the directional controls and press Start to play.
+Press Start, choose a mode and select a fighter. Mode Select, Game Settings and Character Select are laid out as in the US game, with its lettering, pictures and select stances. A pack converted before the lettering was added shows OpenKumite’s font until you convert the disc again. On the roster, use the first attack button (Square, or F for player one) to cycle full-detail costumes. Press Start to confirm. Player two defaults to the second costume when available. In Versus, both players can select at once. In Practice and Watch, select both fighters in turn. In the modes for two, and in Practice and Watch when Stage Selection is on, choose an arena with the directional controls and press Start to play. The other modes choose it themselves.
 
 The global **Unlock All Characters** switch starts enabled and shows 24 slots. With it off, the picker follows the 15 starting positions checked on the US disc. Both cursors and team drafting skip unavailable slots. The nine extra positions are OpenKumite assignments. Weapon Master clears can unlock additional slots when the switch is off.
 
@@ -28,7 +28,7 @@ For either team mode, choose the lineup size with the directional controls and c
 
 The 20 standard Arcade routes reserve fight seven for a [designated opponent](https://gamefaqs.gamespot.com/ps2/471044-soulcalibur-ii/faqs/23625) in [Ostrheinsburg Chapel](https://soulcalibur.fandom.com/wiki/Ostrheinsburg_Chapel). The other four selectable fighters use a rotating seventh opponent. The preliminary order, arena rotation, boss behavior, eight-team route and Survival recovery of one quarter of maximum life are provisional. See the [US manual](https://www.videogamemanual.com/PS2/Soul%20Calibur%20II%20%28USA%29.pdf#page=6) for the original modes.
 
-Time Attack counts live simulation frames at 60 Hz. Loading, round results and menu time are excluded. The character picker shows the selected fighter’s fastest completed run. The mode menu shows the longest Survival streak. Records use `openkumite_pak_sc2-records`. An older `openkumite_save_sc2.json` is read until the first new record. Headless captures leave them alone.
+Time Attack counts live simulation frames at 60 Hz. Loading, round results and menu time are excluded. The character picker shows the selected fighter’s fastest completed run. It also shows the longest Survival streak. Records in Options lists the best results. Records use `openkumite_pak_sc2-records`. An older `openkumite_save_sc2.json` is read until the first new record. Headless captures leave them alone.
 
 Movement follows OpenKumite’s controller bindings. The first three buttons are horizontal attack (A), vertical attack (B) and kick (K). The fourth is guard (G). Directions are relative to the opponent. Start pauses or resumes outside Time Attack and Survival. If the game pauses on losing focus, press Start to resume in any mode. At a match result, press Start to continue. Back returns to character selection.
 
@@ -86,7 +86,7 @@ Mitsurugi’s B+K and A+K can both enter a paired sequence after a close hit. In
 
 The CPU reads each style’s command directory, timed controller inputs and preference tables from OLK group 1. It chooses among recognized sequences using the recorded range and startup, mirrors left and right for the other side and plays each input through the same simulation as a player. Hit stop pauses the sequence. Being interrupted cancels it. The two controllers have independent random streams.
 
-On Mode Select, use up and down to choose a mode. For modes with CPU players, left and right choose Auto or a fixed level from 1 to 10. Auto starts with preference row 4 and advances one row per cleared encounter up to row 9. On desktop, use `--cpu-level 1` through `--cpu-level 10` to set the level at launch.
+Options → Game Settings has the US game’s difficulty, rounds, life, time, stage selection, help and subtitle settings with its values. The right-hand list shows the modes a setting changes. Character Change at Continue and Neutral Guard are left out until the game has what they switch. How the six difficulties map to the ten CPU preference rows is provisional; the CPU also advances one row per cleared encounter. On desktop, use `--cpu-level 1` through `--cpu-level 10` to set the level at launch.
 
 CPU players can enter chained throws using the same directional sequences and button windows as a human, follow up launches, punish missed attacks, try to escape a grab and choose recovery rolls with room to land. Stance programs need a matching button, heading, startup and damage before the CPU can use them. The preference rows come from the export. Their mapping to difficulty levels and the decisions about timing, defense and spacing are estimates. Some conditional sequences and stance changes remain unsupported. Existing full exports already contain the tables.
 

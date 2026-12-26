@@ -16,7 +16,10 @@ use ok_soulcalibur2_converter::{
     model::{self, Model},
     texture,
 };
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{btree_map::Entry, BTreeMap},
+    path::Path,
+};
 
 // Exclude the tiles themselves from the mirrored image. The top faces
 // sit at 25 mm and have small variations across the bevels.
@@ -429,6 +432,123 @@ impl Preview<Sdk> {
         camera.clip = [0.1, 10000.];
         camera.meshes = Preview::meshes(self).iter().map(|m| m.id()).collect();
         camera
+    }
+}
+/// A fighter at a side of the select screen.
+pub(super) struct Stand {
+    actor: Actor,
+    player: Player<Sdk>,
+    stance: crate::rules::data::Animation,
+}
+impl Stand {
+    fn new(root: &Path, r: &Sdk, who: (usize, usize)) -> Result<Self> {
+        let actor = Actor::new(root, who.0, 0, 0)?;
+        Ok(Self { stance: crate::rules::data::Style::select(root, who.0)?, player: Player::load(r, root, &actor, who.1)?, actor })
+    }
+}
+/// The select screen's fighters before its flames.
+#[derive(Default)]
+pub(super) struct Select {
+    /// Whom each seat's cursor is on, since when, and the model once it rested there.
+    seats: [Option<((usize, usize), usize, Option<Stand>)>; 2],
+    /// The flames by their picture and side, in this color.
+    flames: BTreeMap<(usize, bool), super::gpu::SdkMesh>,
+    color: [u8; 3],
+}
+/// The height of the board's 448, in metres.
+const BOARD: f32 = 2.07;
+/// The board's 640 across 448 are 4:3.
+const WIDE: f32 = 448. * 4. / 3. / 640.;
+const STAND_FOV: f32 = 0.3;
+const MIDDLE: f32 = 0.92;
+/// The ticks a fighter comes as a white shape.
+const WHITE: usize = 14;
+impl Select {
+    /// A picture of record 2-10 behind the fighters, once for each place on the board.
+    fn picture(root: &Path, r: &Sdk, index: usize, surface: Surface, color: [u8; 3], places: &[([f32; 4], bool)]) -> Result<super::gpu::SdkMesh> {
+        let ([w, h], rgba) = super::board::decode(root, 10, 0, index)?;
+        let depth = -2.;
+        let eye = BOARD * 0.5 / (STAND_FOV * 0.5).tan();
+        let scale = BOARD / 448. * (eye - depth) / eye;
+        let [red, green, blue] = color.map(|v| f32::from(v) / 128.);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        for &([x, y, right, bottom], mirrored) in places {
+            let first = vertices.len() as u32;
+            for (x, y, u, v) in [(x, y, 0., 0.), (right, y, 1., 0.), (right, bottom, 1., 1.), (x, bottom, 0., 1.)] {
+                vertices.push(Vertex {
+                    pos: [(x - 320.) * WIDE * scale, MIDDLE + (224. - y) * scale, depth],
+                    uv: [if mirrored { 1. - u } else { u }, v],
+                    color: [red, green, blue, 1.],
+                    material: [1.; 4],
+                    normal: [0., 0., 1., 0.],
+                });
+            }
+            indices.extend([0, 2, 1, 0, 3, 2].map(|i| first + i));
+        }
+        Ok(r.mesh((w, h, &rgba, Filter::Smooth), surface, false, &vertices, &indices))
+    }
+    pub fn point(&mut self, seat: usize, who: Option<(usize, usize)>, tick: usize) {
+        if self.seats[seat].as_ref().map(|s| s.0) != who {
+            self.seats[seat] = who.map(|who| (who, tick, None));
+        }
+    }
+    pub fn scene(&mut self, root: &Path, r: &Sdk, tick: usize, color: [u8; 3]) -> Result<Camera> {
+        // The board is as high as the window, or 4:3 across it.
+        let shown = BOARD * (4. / 3. / r.aspect).max(1.);
+        let far = shown * 0.5 / (STAND_FOV * 0.5).tan();
+        let mut scene = Camera::new([0., MIDDLE, far], [0., MIDDLE, 0.], STAND_FOV);
+        scene.clip = [far - 2., far + 4.];
+        scene.background = Some([0; 3]);
+        scene.ambient = [0.5; 3];
+        scene.lights[0] = kumite_sdk::scene::Light { color: [0.8; 3], toward: Vec3::new(-0.4, 0.6, 0.7).normalize().to_array() };
+        if self.color != color {
+            self.flames.clear();
+            self.color = color;
+        }
+        for right in [false, true] {
+            let index = super::menu::flame(tick, right);
+            let mesh = match self.flames.entry((index, right)) {
+                Entry::Occupied(mesh) => mesh.into_mut(),
+                Entry::Vacant(place) => {
+                    // They go on, mirrored, to the sides of a wide window.
+                    let places: Vec<_> = (0..4)
+                        .map(|i| {
+                            let x = 256. * i as f32;
+                            if right {
+                                ([384. + x, 0., 640. + x, 448.], i % 2 == 1)
+                            } else {
+                                ([-x, 0., 256. - x, 448.], i % 2 == 0)
+                            }
+                        })
+                        .collect();
+                    place.insert(Self::picture(root, r, index, Surface::Translucent, color, &places)?)
+                }
+            };
+            scene.meshes.push(mesh.id());
+        }
+        for (seat, s) in self.seats.iter_mut().enumerate() {
+            let Some((who, since, stand)) = s else { continue };
+            let age = tick.saturating_sub(*since);
+            if age < WHITE {
+                continue;
+            }
+            let s = match stand {
+                Some(stand) => stand,
+                None => stand.insert(Stand::new(root, r, *who)?),
+            };
+            let side = if seat == 0 { -1. } else { 1. };
+            s.actor.position = Vec3::X * side * (320. - 100.) * WIDE / 448. * BOARD;
+            s.actor.paired = Some(s.stance.sample(age % s.stance.ticks.max(1)));
+            s.player.pose(r, &s.actor, &[], Source::Guest(age as u32, None))?;
+            let mut meshes = Vec::new();
+            s.player.meshes(&mut meshes);
+            scene.meshes.extend(meshes.iter().map(|m| m.id()));
+        }
+        Ok(scene)
+    }
+    /// How white the shape over a seat's fighter is, 0 to 1.
+    pub fn white(&self, seat: usize, tick: usize) -> f32 {
+        self.seats[seat].as_ref().map_or(0., |s| 1. - ((tick.saturating_sub(s.1)) as f32 / WHITE as f32 - 1.).clamp(0., 1.))
     }
 }
 pub(super) struct Scene {

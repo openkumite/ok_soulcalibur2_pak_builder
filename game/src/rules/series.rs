@@ -119,11 +119,13 @@ pub struct Series {
     pub elapsed: u32,
     pub cleared: u32,
     pub finished: Option<usize>,
+    /// How many opponents there are.
+    pub stages: u32,
     roster: usize,
 }
 impl Default for Series {
     fn default() -> Self {
-        Self { mode: Mode::Arcade, teams: Default::default(), current: [0; 2], life: [LIFE; 2], elapsed: 0, cleared: 0, finished: None, roster: 0 }
+        Self { mode: Mode::Arcade, teams: Default::default(), current: [0; 2], life: [LIFE; 2], elapsed: 0, cleared: 0, finished: None, stages: 8, roster: 0 }
     }
 }
 impl Series {
@@ -152,7 +154,7 @@ impl Series {
                 }
             }
         }
-        *self = Self { mode, teams, roster: count, ..Self::default() };
+        *self = Self { mode, teams, roster: count, stages: if mode == Mode::Survival { 50 } else { 8 }, ..Self::default() };
     }
     pub fn entrants(&self) -> Option<[Pick; 2]> {
         Some([*self.teams[0].get(self.current[0])?, *self.teams[1].get(self.current[1])?])
@@ -191,7 +193,7 @@ impl Series {
         }
         if self.mode.single() && winner == 0 {
             self.cleared = self.cleared.saturating_add(1);
-            if self.mode == Mode::Survival || self.cleared < 8 {
+            if self.cleared < self.stages {
                 self.life = [LIFE; 2];
                 if self.mode == Mode::Survival {
                     // Provisional recovery between opponents.
