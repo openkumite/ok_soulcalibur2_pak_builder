@@ -9,7 +9,12 @@ pub(super) enum Shot {
     Arena,
     Entrance(usize),
     Victory(usize),
+    /// The beaten fighter, while a player may go on.
+    Continue(usize),
+    Over(usize),
 }
+/// The ticks of each number of a countdown.
+pub(super) const NUMBER: usize = 90;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Cut {
     pub shot: Shot,
@@ -25,17 +30,18 @@ impl Cut {
     }
     pub fn clip(self, fight: &Fight) -> Option<(usize, &Animation)> {
         let (seat, clips) = match self.shot {
-            Shot::Arena => return None,
+            Shot::Arena | Shot::Continue(_) | Shot::Over(_) => return None,
             Shot::Entrance(i) => (i, &fight.actors[i].style.entrances),
             Shot::Victory(i) => (i, &fight.actors[i].style.victories),
         };
         Some((seat, clips.get(self.take % clips.len().max(1))?))
     }
     pub fn duration(self, fight: &Fight) -> usize {
-        if self.shot == Shot::Arena {
-            150
-        } else {
-            self.clip(fight).map_or(1, |(_, clip)| clip.ticks)
+        match self.shot {
+            Shot::Arena => 300,
+            Shot::Continue(_) => 10 * NUMBER,
+            Shot::Over(_) => 180,
+            _ => self.clip(fight).map_or(1, |(_, clip)| clip.ticks),
         }
     }
     /// Estimated camera paths, expressed relative to the performing
@@ -58,7 +64,7 @@ impl Cut {
         (side * turn, pitch)
     }
     pub fn holding(self, fight: &Fight) -> bool {
-        matches!(self.shot, Shot::Victory(_)) && self.tick + 1 >= self.duration(fight)
+        matches!(self.shot, Shot::Victory(_)) && fight.match_over() && self.tick + 1 >= self.duration(fight)
     }
     pub fn step(self, fight: &Fight) -> Option<Self> {
         if self.holding(fight) {
@@ -70,6 +76,7 @@ impl Cut {
         let shot = match self.shot {
             Shot::Arena => Shot::Entrance(0),
             Shot::Entrance(0) => Shot::Entrance(1),
+            Shot::Continue(i) => Shot::Over(i),
             _ => return None,
         };
         Some(Self { shot, tick: 0, ..self })

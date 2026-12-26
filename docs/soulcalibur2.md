@@ -94,7 +94,7 @@ CPU players can enter chained throws using the same directional sequences and bu
 
 The game reads 24 fighter entries, their costumes, original compressed motion records, attack timing and damage tables, floor and wall triangles, terrain meshes and ADX music. Stage Select shows the 25 arenas that have a picture in the original, all open from the start; the first six are in its order, the order of the rest is an assumption. `--arena N` also opens the other alternate versions among the 41 stage records. The two narrow bridge variants start along the deck. Record 398 uses the collision and distant corridors from its matching bridge in 370. Record 316 only supplies a platform, so the renderer uses the surrounding hall from 302 while retaining the platform and its effects. These reconstructions still need comparison with the PS2 in the corresponding modes. Four fighters lack an image in the main portrait bank. Their menu portraits are rendered from the corresponding disc models.
 
-This is an early implementation. It has no verified PS2 gameplay parity. The command bindings cover a subset of moves. Complex stance transitions, charge variations, multi-hit scripts, launchers and juggling are incomplete. CPU decisions, attack reach, wall and ring-out behavior, camera, hit effects, music selection and menus are provisional. Some weapon attachments, clothing, transparency, backgrounds and dynamic stage objects render incorrectly. Charade and Inferno rotate through borrowed disciplines with a provisional sequence. Weapon Master is a partial reconstruction. Remaining work includes complete mission conditions, named opponent and equipment choices, shop rules, console menu timing, special weapon properties and broader combat measurements.
+This is an early implementation. It has no verified PS2 gameplay parity. The command bindings cover a subset of moves. Complex stance transitions, charge variations, multi-hit scripts, launchers and juggling are incomplete. CPU decisions, attack reach, wall and ring-out behavior, camera and hit effects are provisional, and so are the menus of Practice, team modes and Weapon Master. Some weapon attachments, clothing, transparency, backgrounds and dynamic stage objects render incorrectly. Charade and Inferno rotate through borrowed disciplines with a provisional sequence. Weapon Master is a partial reconstruction. Remaining work includes complete mission conditions, named opponent and equipment choices, shop rules, console menu timing, special weapon properties and broader combat measurements.
 
 ## Practice and replay
 
@@ -142,7 +142,11 @@ Press the buttons while lying down, before the automatic rise. Practice begins t
 
 The starting pose matters. For example, hold down-back+A+B with Xianghua to cancel Reverse Shui Shian into a lying position. Release the buttons, then tap A+B to use Guei. Moves against a downed opponent use separate conditions.
 
-A decisive local knockout or ring-out in Arcade, Versus, Watch or Weapon Master replays the last 84 ticks at half speed. Start skips the replay. Team and timed modes keep their normal pace. The live score, timer and controller state remain frozen while the replay camera moves. The US announcer bank supplies round numbers, fight starts, knockouts, ring-outs, time limits and mission results. Playback timing is reconstructed.
+As in the original, each round is called ("BATTLE 1", then "FIGHT!!" after a second) and nobody can move for 122 ticks. A round's result stays for three seconds, a knockout in Arcade, Versus, Watch or Weapon Master is replayed (the last 84 ticks at half speed), and the winner's scene follows after every round. Start skips the replay. Team and timed modes keep their normal pace. The live score, timer and controller state remain frozen while the replay camera moves. The US announcer bank supplies round numbers, fight starts, knockouts, ring-outs, time limits and mission results. The texts, their places, colours, growth and times are the program's own; the paths of the cameras are reconstructed.
+
+A lost Arcade match can be continued while the count runs from nine to zero, 90 ticks a number; Start plays the same match again. A versus match asks the same of its players and then returns to Mode Select. The other modes go on by themselves.
+
+Each arena has the track and title the program gives it. Arcade's seventh match has a track by its opponent instead. Which of the last two arenas' tracks a Weapon Master mission uses is provisional.
 
 ## Weapon Master
 
@@ -222,7 +226,7 @@ During playback, Start skips the current item. Back leaves the entire sequence. 
 
 ## Entrances and victories
 
-A new match opens with the VS screen: both fighters look at you in the dark, then turn their heads to each other. Its picture and light are the original's, the pose is rebuilt from its look. Then follows an arena view and each fighter’s entrance. Press Start to skip to the fight. Practice opens immediately. Replacement team members and the next Survival challenger skip the sequence. The timer and CPUs stay stopped during these scenes. After a deciding round, Start during the victory motion goes to the last pose. Press Start at the result to continue.
+A new match opens with the VS screen: both fighters look at you in the dark, then turn their heads to each other. Its picture and light are the original's, the pose is rebuilt from its look. Then follows an arena view and each fighter’s entrance. Press Start to skip to the fight. Practice opens immediately. Replacement team members and the next Survival challenger skip the sequence. The timer and CPUs stay stopped during these scenes. Start skips a winner's scene, too.
 
 The action programs in the existing US pack supply 60 entrance choices and 114 victory choices across 22 disciplines. Mitsurugi’s first entrance was checked against action 0x1002 in the US game. Mimics use the active discipline. The engine reads timed voice events from the presentation action’s VTB group and plays available English clips from the matching sound banks. The mimics do not borrow another fighter’s speech. The game shows an English subtitle when the recording labels match a complete entry in the fighter’s text table. Fighter selection calls, attacks and damage reactions use the original samples. Combat cue selection, the camera path and take selection are reconstructions. Some motions have no mapped dialogue. Full subtitle coverage, lip sync and special rival scenes remain open.
 
@@ -280,7 +284,7 @@ Practice shows the attack level for recognized target masks and the dealt damage
 
 A landed strike lights both nearby fighters. Blocks and deflections use a smaller flash. The 2.8 m strike radius and 1.28 m clash radius approximate the light falling on the costumes. The light does not change collision reach.
 
-The life bars, round markers, name sheet, timer frame and particle textures are loaded from the local pack. The positioning, timer numerals, light response and emitter timing are reconstructions. The game now checks for the two existing interface records used by these effects when validating a pack.
+The life bars, round markers, name sheet, timer frame and particle textures are loaded from the local pack. The gauges' places and the letters are the original's; light response and emitter timing are reconstructions. The game now checks for the two existing interface records used by these effects when validating a pack.
 
 ## Local checks
 

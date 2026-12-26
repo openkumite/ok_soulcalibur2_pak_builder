@@ -30,6 +30,9 @@ pub const STAGES: &[usize] = &[
     246, 20, 34, 48, 62, 76, 90, 104, 118, 132, 146, 160, 174, 181, 194, 201, 214, 221, 228, 235, 253, 260, 267, 274, 281, 288, 295, 302, 309, 316, 328, 335, 342, 349, 356, 363, 370, 377, 384, 398, 0,
 ];
 pub const LIFE: i32 = 200;
+/// The ticks "BATTLE" and "FIGHT!!" take before anybody can move, and those a round's result is shown.
+pub const CALL: usize = 122;
+pub const HOLD: usize = 180;
 pub const LIMIT: usize = 60 * 50;
 
 /// Keep the same rigid transform for rendering and collision. Start on
@@ -525,6 +528,9 @@ pub struct Fight {
     pub last_percent: u8,
     pub combo_damage: i32,
     pub finished: usize,
+    /// Each round is called, and the ticks left of it.
+    pub call: bool,
+    pub opening: usize,
     arena: Arc<arena::Arena>,
     pub ring_out: [bool; 2],
     right: Vec3,
@@ -567,6 +573,8 @@ impl Fight {
             last_percent: 100,
             combo_damage: 0,
             finished: 0,
+            call: false,
+            opening: 0,
             arena: Arc::new(arena),
             ring_out: [false; 2],
             right: Vec3::X,
@@ -574,6 +582,11 @@ impl Fight {
             pair: None,
             opponents: Default::default(),
         }
+    }
+    /// `to`, unless a wall is between it and `from`.
+    pub fn before_wall(&self, from: Vec3, mut to: Vec3) -> Vec3 {
+        self.arena.constrain(from, &mut to);
+        to
     }
     pub fn floor_height(&self, point: Vec3) -> Option<f32> {
         self.arena.height(point)
@@ -610,6 +623,7 @@ impl Fight {
         self.result = None;
         self.freeze = 0;
         self.finished = 0;
+        self.opening = if self.call { CALL } else { 0 };
         self.pair = None;
         self.ring_out = [false; 2];
         self.shoe_contact = false;
@@ -664,12 +678,19 @@ impl Fight {
         if self.result.is_some() {
             self.finished = self.finished.saturating_add(1);
             self.finish_motion();
-            if self.finished == 108 && !self.match_over() {
+            if self.finished == HOLD + 2 && !self.match_over() {
                 self.round = self.round.saturating_add(1);
                 for p in &mut self.actors {
                     p.advance_style();
                 }
                 self.reset()
+            }
+            return;
+        }
+        if self.opening > 0 {
+            self.opening -= 1;
+            for p in &mut self.actors {
+                p.frame = (p.frame + 1) % p.style.idle.ticks;
             }
             return;
         }

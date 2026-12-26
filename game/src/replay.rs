@@ -1,6 +1,7 @@
 //! A bounded local replay made from the same checkpoints used for rollback.
 //! Neither playing nor skipping it advances the match, CPU or audio clock.
 use super::Fight;
+use crate::rules::HOLD;
 use std::collections::VecDeque;
 
 #[derive(Default)]
@@ -14,6 +15,9 @@ impl Replay {
         if self.states.back().is_some_and(|s| s.round != fight.round) {
             self.states.clear();
         }
+        if fight.finished == HOLD && fight.actors.iter().any(|a| a.life == 0) {
+            self.cursor = Some(0);
+        }
         if fight.finished > 36 {
             return;
         }
@@ -21,9 +25,6 @@ impl Replay {
             self.states.pop_front();
         }
         self.states.push_back(fight.clone());
-        if fight.finished == 36 && fight.match_over() && fight.actors.iter().any(|a| a.life == 0) {
-            self.cursor = Some(0);
-        }
     }
     pub fn current(&self) -> Option<(&Fight, f32)> {
         let frame = self.cursor? / 2;
@@ -54,7 +55,7 @@ mod tests {
         }
         f.actors[1].life = 0;
         f.target_wins = 1;
-        for _ in 0..37 {
+        for _ in 0..=HOLD {
             f.step(Default::default());
             tape.capture(&f);
         }
@@ -65,7 +66,7 @@ mod tests {
             count += 1;
         }
         assert_eq!(count, 2 * Replay::TICKS);
-        assert_eq!(f.finished, 36);
+        assert_eq!(f.finished, HOLD);
         assert_eq!(f.wins, [1, 0]);
         tape.cursor = Some(0);
         assert!(tape.skip());

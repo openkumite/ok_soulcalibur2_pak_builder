@@ -1,7 +1,7 @@
 //! Disc PHDp voices. Animation programs name a VTB group, which has
 //! alternate takes of up to sixteen timed events each.
 use super::{Cut, Fight};
-use crate::rules::{data::record, Action};
+use crate::rules::{data::record, Action, CALL};
 use ok_soulcalibur2_converter::{archive::sections, audio, fighter_slot};
 use std::{path::Path, sync::Arc};
 
@@ -36,19 +36,35 @@ pub(super) fn quiet() {
     }
 }
 
+/// How a round is called.
+pub(super) enum Call {
+    Battle(Option<u8>),
+    Last,
+}
+pub(super) fn called(f: &Fight) -> Call {
+    if f.target_wins == 1 {
+        Call::Battle(None)
+    } else if f.wins.iter().all(|&n| n + 1 == f.target_wins) {
+        Call::Last
+    } else {
+        Call::Battle(Some(f.round))
+    }
+}
+
 /// The last set of the common bank is the US match announcer. Keep the
 /// playback cursor out of rollback snapshots and fire only on display ticks.
 #[derive(Default)]
 pub(super) struct Announcer {
     samples: std::collections::BTreeMap<usize, Clip>,
     round: u8,
+    begun: bool,
     result: bool,
 }
 impl Announcer {
     pub fn load(root: &Path) -> Self {
         let data = record(root, 2, 1).unwrap_or_default();
         let Some(&bank) = sections(&data).first() else { return Self::default() };
-        let samples = (0..=15).chain(17..=23).chain([26, 49, 50]).filter_map(|id| sample(bank, 3, id).map(|pcm| (id, pcm))).collect();
+        let samples = (0..=15).chain(17..=24).chain([26, 49, 50]).filter_map(|id| sample(bank, 3, id).map(|pcm| (id, pcm))).collect();
         Self { samples, ..Default::default() }
     }
     pub fn reset(&mut self) {
@@ -62,7 +78,7 @@ impl Announcer {
         let opening = self.round != f.round;
         if opening {
             self.round = f.round;
-            self.result = false;
+            (self.begun, self.result) = (false, false);
         }
         if let Some(winner) = f.result {
             if self.result || f.finished < pending {
@@ -72,6 +88,8 @@ impl Announcer {
             let id = if winner == 2 {
                 if f.actors.iter().all(|a| a.life == 0) {
                     17
+                } else if f.ring_out == [true; 2] {
+                    20
                 } else {
                     26
                 }
@@ -79,25 +97,37 @@ impl Announcer {
                 19
             } else if f.time >= crate::rules::LIMIT {
                 18
+            } else if f.actors[winner].life == f.life {
+                21
             } else {
                 15
             };
             return self.samples.get(&id).cloned();
         }
         if !opening {
-            return None;
-        }
-        if f.target_wins == 1 {
+            if self.begun || f.opening > CALL - 60 {
+                return None;
+            }
+            self.begun = true;
             return self.samples.get(&14).cloned();
         }
-        let final_round = f.wins.iter().all(|&n| n + 1 == f.target_wins);
-        let ids = if final_round { vec![12, 14] } else { vec![0, 1 + usize::from(f.round).min(10), 14] };
+        let ids = match called(f) {
+            Call::Battle(None) => vec![0],
+            Call::Battle(Some(n)) => vec![0, 1 + usize::from(n).min(10)],
+            Call::Last => vec![12],
+        };
         let mut line = Vec::new();
         for id in ids {
-            let pcm = self.samples.get(&id)?;
-            line.extend_from_slice(pcm);
+            line.extend_from_slice(self.samples.get(&id)?);
         }
         Some(line.into())
+    }
+    /// "You win", "You lose" or "wins".
+    pub fn outcome(&self, won: Option<bool>) -> Option<Clip> {
+        self.samples.get(&won.map_or(24, |won| if won { 22 } else { 23 })).cloned()
+    }
+    pub fn number(&self, n: usize) -> Option<Clip> {
+        self.samples.get(&(n + 1)).cloned()
     }
     pub fn mission(&self, clear: bool) -> Option<Clip> {
         self.samples.get(&if clear { 49 } else { 50 }).cloned()
@@ -394,6 +424,9 @@ mod tests {
         assert_eq!(ticks, [15, 100]);
         let mut f = Fight::on_stage(&root, [0, 2], 20).unwrap();
         let mut ann = Announcer::load(&root);
+        f.opening = CALL;
+        assert!(ann.call(&f, 0).is_some() && ann.call(&f, 0).is_none());
+        f.opening = CALL - 60;
         assert!(ann.call(&f, 0).is_some() && ann.call(&f, 0).is_none());
         f.result = Some(0);
         f.ring_out[1] = true;
