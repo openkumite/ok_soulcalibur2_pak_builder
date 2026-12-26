@@ -159,7 +159,9 @@ Start opens the Command Menu on both maps: Weapon Select, Character Select, Shop
 
 The class rises at the experience the original asks for, from 1,500 for the second level to 7,000,000 for the 98th. A lost mission still gives 100 of each, as filmed in one mission; whether every mission gives the same is not known.
 
-The first lesson asks for A, B, K, G, A+G and B+G in sequence.
+The first mission is the original's lesson. The teacher asks for a landed A, B and K, a guarded attack, some running, a throw, an attack for the teacher to repel, a Guard Impact and a Soul Charge (A+B+K). While a text is new the clock stands still and Start skips it. For the Soul Charge only the buttons count, as the fight has no Soul Charge yet. How long the teacher speaks and how far one must run are estimates.
+
+Opponents come from the US program's cast: fighter, outfit, name and title; the mission gives their weapon. A pack made before it held the program's tables keeps the earlier stand-ins, without names.
 
 The converter supplies the chapter text, 58 locations, 116 objective descriptions and 228 weapon entries. Weapon models and contact rigs change with equipment. Mission rules include ring-outs, wall and airborne combos, timed hit goals, Guard Impact, poison, wind and bombs. The US pack supplies the battle lists, timers, base rewards and room layouts for normal and Extra missions. In a dungeon the directional controls move through cleared rooms or point at a neighbouring one, and Cross fights there. Only the rooms beside the cleared ones are seen. Health carries to the next room and the room rewards are banked on clearing the boss. Triangle asks whether to leave.
 

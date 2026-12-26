@@ -4,6 +4,7 @@ use super::master::{Campaign, Outcome, View, CARD, COMMANDS};
 use super::menu::shine;
 use super::Play;
 use crate::rules::master::{self, road, Dungeon, HEIGHT, HEROES, PLACES};
+use crate::rules::Fight;
 use anyhow::Result;
 use kumite_sdk::ui::{Color32 as C, Painter};
 
@@ -207,7 +208,12 @@ fn place(b: &mut Board<'_>, c: &Campaign) -> Result<()> {
     }
     Ok(())
 }
-fn mission(b: &mut Board<'_>, c: &Campaign, first: usize) -> Result<()> {
+/// How many ways the mission's explanation can be scrolled.
+pub(super) fn told(c: &Campaign) -> usize {
+    (c.book.tales[c.index].lines().count() + 1).saturating_sub(LINES).max(1)
+}
+/// `free`: another mission of the place may be chosen.
+pub(super) fn mission(b: &mut Board<'_>, c: &Campaign, first: usize, free: bool) -> Result<()> {
     let (id, now) = (c.index, &c.book.missions[c.index]);
     pane(b, [73., 81., 567., 363.]);
     b.image(VIEWS, view(now.arena), [84., 90., 261., 163.], [0., 0., 176., 72.], C::WHITE)?;
@@ -229,7 +235,7 @@ fn mission(b: &mut Board<'_>, c: &Campaign, first: usize) -> Result<()> {
     if first + LINES < lines.len() {
         b.text(MIDDLE, 0, [320., 350.], 1., C::WHITE, "\u{7}");
     }
-    if c.profile.open(PLACES + c.place()) {
+    if free && c.profile.open(PLACES + c.place()) {
         let (way, x) = if id < PLACES { ("\u{1}", 578.) } else { ("\u{3}", 60.) };
         b.text(MIDDLE, 0, [x, 212.], 1., C::WHITE, way);
     }
@@ -441,6 +447,85 @@ fn result(b: &mut Board<'_>, c: &Campaign, outcome: &Outcome, line: usize, age: 
     }
 }
 
+/// The names of both at the foot of the picture: the player's class, a named opponent's title; with their weapons and bands
+/// as they come in (`one`: only this side's).
+fn bearers(b: &Board<'_>, game: &Play, one: Option<usize>) {
+    let c = &game.campaign;
+    let arms = game.mission_arms();
+    for side in (0..2).filter(|&s| one.is_none_or(|o| o == s)) {
+        let role = c.encounter().battles.get(c.wave).and_then(|battle| battle.role(&c.book.atlas.cast));
+        let (name, title) = match role {
+            _ if side == 0 => (game.names[game.picks[0]].clone(), c.book.atlas.rank(c.profile.level())),
+            Some(role) => (format!("<{}>", role.name), role.title.as_str()),
+            None if one.is_some() => (game.names[game.picks[1]].clone(), ""),
+            None => continue,
+        };
+        let (across, x, edge) = if side == 0 { (-1, 24., [-b.beyond()[0], 300.]) } else { (1, 616., [640. + b.beyond()[0], 340.]) };
+        let (y, inks) = if one.is_some() {
+            let color = if side == 0 { flat(0, 0, 0xa0, 0x70) } else { flat(0xa0, 0, 0, 0x70) };
+            b.dim([edge[1], 328., edge[0], 409.], color);
+            b.dim([edge[1], 358., edge[0], 409.], color);
+            let weapon = c.book.weapons[game.picks[side]].get(arms[side]).map_or("", String::as_str);
+            b.text(SMALL, across, [x, 375.], 1., C::WHITE, weapon);
+            (336., [C::WHITE; 2])
+        } else {
+            (384., if side == 0 { [C::from_rgb(200, 220, 255), C::from_rgb(125, 160, 235)] } else { [C::from_rgb(255, 210, 210), C::from_rgb(235, 135, 135)] })
+        };
+        b.text(MIDDLE, across, [x, y], 1., inks[0], &name);
+        b.text(SMALL, across, [x, y + 23.], 0.8, inks[1], title);
+    }
+}
+/// Over a fighter's entrance: what the mission asks.
+pub(super) fn entrance(b: &Board<'_>, game: &Play, side: usize) {
+    bearers(b, game, Some(side));
+    let aim = &game.campaign.book.objectives[game.campaign.index];
+    let tall = 20. * aim.lines().count() as f32;
+    pane(b, [128., 224. - tall * 0.5 - 19., 512., 224. + tall * 0.5 + 20.]);
+    let wide = aim.lines().map(|l| b.width(SMALL, 1., l.trim_start_matches(['#', '1', '2']))).fold(0., f32::max);
+    b.coded([320. - wide * 0.5, 215. - (tall - 20.) * 0.5], 20., ink(ORANGE), aim);
+}
+/// Over a mission's fight: the names, and how far its aim is reached.
+pub(super) fn struggle(b: &mut Board<'_>, game: &Play, fight: &Fight) -> Result<()> {
+    let Some(m) = &fight.mission else { return Ok(()) };
+    let above = b.beyond()[1];
+    for (i, x) in [238., 368.5].into_iter().enumerate() {
+        let y = 49.5 - above;
+        b.fill([x, y, x + 31.5, y + 30.5], C::from_rgb(200, 196, 200));
+        b.face(super::menu::tile(game.picks[i], game.outfits[i]), [x + 2., y + 1.5, x + 29.5, y + 29.], i == 1)?;
+        if fight.actors[i].life == 0 {
+            for ends in [[x + 2.5, x + 29.], [x + 29., x + 2.5]] {
+                let at = |x: f32, y: f32| b.rect([x, y, x, y]).min;
+                b.p.line([at(ends[0], y + 2.), at(ends[1], y + 28.5)], b.rect([0., 0., 3., 1.]).width(), C::RED);
+            }
+        }
+    }
+    bearers(b, game, None);
+    let count = |what: &str, n: String| {
+        b.write(0, [320., 80.], super::board::Style { face: TITLE, scale: [0.6; 2], ink: super::board::ROSE, color: C::WHITE, add: false }, what);
+        b.text(MIDDLE, 0, [320., 107.], 1., C::WHITE, &n);
+    };
+    if let Some(lesson) = m.lesson {
+        let text = &game.campaign.book.lesson[lesson.text(fight.result == Some(1))];
+        let bottom = 319. + 20. * text.lines().count() as f32;
+        let dark = flat(0, 0, 0, 0x50);
+        b.dim([60., 316., 150., bottom + 3.], dark);
+        b.fill([150., 316., 490., bottom + 3.], dark);
+        b.dim([580., 316., 490., bottom + 3.], dark);
+        b.taught(318., ink(YELLOW), text);
+        if lesson.talks() && fight.opening == 0 && fight.result.is_none() && super::hud::blinks(game.tick) {
+            b.spaced(SMALL, 0, [320., 410.], "PRESS START TO SKIP");
+        }
+    } else if m.wall_goal() || m.air_goal() {
+        count("ATTACK COUNT", m.goal_hits.to_string());
+    } else if m.id % PLACES == 3 {
+        count("ATTACK COUNT", format!("{}/20", m.hits));
+    } else if m.id % PLACES == 10 {
+        // (the original's sign on the bearer is not known)
+        count("BOMB", format!("{}P", m.bomb + 1));
+    }
+    Ok(())
+}
+
 pub(super) fn paint(game: &mut Play, p: &Painter) -> Result<()> {
     let mut art = std::mem::take(&mut game.art);
     let shown = screen(game, &mut Board::new(p, &mut art, &game.root));
@@ -499,7 +584,7 @@ fn screen(game: &Play, b: &mut Board<'_>) -> Result<()> {
             }
         }
         View::Mission(first) => {
-            mission(b, c, first)?;
+            mission(b, c, first, true)?;
             foot(b, "The battle will begin after the mission\nexplanation.", &[(2, "Fight"), (1, "Close")]);
         }
         View::Menu(row) => {

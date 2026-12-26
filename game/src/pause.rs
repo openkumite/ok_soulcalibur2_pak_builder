@@ -18,6 +18,8 @@ enum Page {
     Drills,
     Ways(usize),
     Book,
+    /// What the mission is about; the row is the first line seen.
+    Mission,
     Leave,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -26,6 +28,7 @@ enum Go {
     Reset,
     Options,
     Book,
+    Mission,
     GiveUp,
     Select,
     Leave,
@@ -39,7 +42,7 @@ fn items(mode: Mode) -> &'static [Item] {
     match mode {
         Mode::Practice => &[CLOSE, ("RESET POSITIONS", "Return to the initial positions.", Go::Reset), ("PRACTICE OPTIONS", "Open the Practice Options Menu.", Go::Options), BOOK, SELECT, EXIT],
         Mode::Watch => &[CLOSE, SELECT, EXIT],
-        Mode::WeaponMaster => &[CLOSE, BOOK, ("GIVE UP", "Cancel the mission and return to\nthe map.", Go::GiveUp), EXIT],
+        Mode::WeaponMaster => &[CLOSE, BOOK, ("MISSION", "Read the explanation of the mission.", Go::Mission), ("GIVE UP", "Cancel the mission and return to\nthe map.", Go::GiveUp), EXIT],
         _ => &[CLOSE, BOOK, EXIT],
     }
 }
@@ -162,9 +165,10 @@ impl Play {
             Page::Drills => DRILLS.len() + 1,
             Page::Ways(drill) => DRILLS[drill].ways.len() + 1,
             Page::Book => 1,
+            Page::Mission => super::atlas::told(&self.campaign),
             Page::Leave => 2,
         };
-        if backs(key) || confirms(key) && row == 0 && !matches!(page, Page::Book | Page::Leave) {
+        if backs(key) || confirms(key) && row == 0 && !matches!(page, Page::Book | Page::Leave) || confirms(key) && page == Page::Mission {
             pause.open.pop();
             if pause.open.is_empty() {
                 self.pause = None;
@@ -172,7 +176,7 @@ impl Play {
             return;
         }
         if let Some(open) = pause.open.last_mut() {
-            open.1 = moved(row, count, key);
+            open.1 = if page == Page::Mission && (key == Key::Up && row == 0 || key == Key::Down && row + 1 == count) { row } else { moved(row, count, key) };
             while page == Page::Options && off(setup, open.1) {
                 open.1 = moved(open.1, count, key);
             }
@@ -203,6 +207,7 @@ impl Play {
                     }
                     pause.open.push((Page::Book, 0));
                 }
+                Go::Mission => pause.open.push((Page::Mission, 0)),
                 Go::GiveUp => {
                     self.pause = None;
                     self.mission_result(false, 0, 0);
@@ -375,6 +380,10 @@ pub(super) fn paint(b: &mut Board<'_>, game: &Play, fight: &Fight, pause: &Pause
                 w.line(b, -1, i + 1, color, name);
             }
             tell(b, way.checked_sub(1).map_or(CLOSE.1, |i| d.ways[i].1));
+        }
+        Page::Mission => {
+            super::atlas::mission(b, &game.campaign, row, false).unwrap_or_else(|e| kumite_sdk::log(&format!("mission: {e:#}")));
+            tell(b, CLOSE.1);
         }
         Page::Leave => {
             ask(b, "Return to the Title\nScreen?", row, time);

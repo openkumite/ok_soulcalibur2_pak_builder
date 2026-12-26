@@ -1,6 +1,6 @@
 //! MIF and DGN share a 24-byte encounter format. Both directories store
 //! parallel indices into the description and encounter arrays, in rows.
-use super::{chapter, number, FIGHTER_IDS, LIFE, PLACES};
+use super::{atlas::Role, chapter, number, FIGHTER_IDS, LIFE, PLACES};
 use anyhow::{ensure, Context, Result};
 
 /// A dungeon's rooms are told column by column, each from its foot up.
@@ -10,7 +10,9 @@ pub const CELLS: usize = 10 * HEIGHT;
 #[derive(Debug, Clone, Copy)]
 pub struct Battle {
     enemy: u8,
-    persona: u8,
+    /// A named opponent's place in the cast.
+    pub persona: u8,
+    pub weapon: usize,
     pub hp: [i32; 2],
     pub seconds: usize,
     pub add_time: bool,
@@ -18,9 +20,16 @@ pub struct Battle {
     pub difficulty: usize,
 }
 impl Battle {
-    pub fn opponent(self, hero: usize, seed: usize) -> usize {
+    /// The role of a named opponent.
+    pub fn role(self, cast: &[Role]) -> Option<&Role> {
+        cast.get(usize::from(self.persona)).filter(|r| self.enemy == 0x51 && !r.name.is_empty())
+    }
+    pub fn opponent(self, hero: usize, seed: usize, cast: &[Role]) -> usize {
         if self.enemy == 0x50 {
             return hero;
+        }
+        if let Some(slot) = self.role(cast).and_then(|r| FIGHTER_IDS.iter().position(|&v| v == r.id)) {
+            return slot;
         }
         // Fixed cast, PS2 guest, mirror and story roles are separate opcodes.
         // Unidentified NPCs and random pools use a stable roster choice.
@@ -113,7 +122,7 @@ impl<'a> Table<'a> {
             }
             let hp = [half(w, 10), half(w, 12)];
             ensure!(hp.iter().all(|x| *x <= 2400), "invalid mission health");
-            waves.push(Battle { enemy: w[9], persona: w[4], hp: hp.map(life), seconds: w[18] as usize, add_time: w[19] & 0x40 != 0, recovery, difficulty: w[22] as usize });
+            waves.push(Battle { enemy: w[9], persona: w[4], weapon: w[23] as usize, hp: hp.map(life), seconds: w[18] as usize, add_time: w[19] & 0x40 != 0, recovery, difficulty: w[22] as usize });
             let heal = half(w, 16);
             recovery = if heal & 0x4000 == 0 { life(heal.min(240)) } else { (heal & 0xff) as i32 * LIFE / 100 };
         }

@@ -710,6 +710,9 @@ impl Fight {
             self.freeze -= 1;
             return;
         }
+        if self.mission.as_mut().and_then(|m| m.lesson.as_mut()).is_some_and(master::Lesson::speak) {
+            return;
+        }
         self.right = self.screen_right();
         self.time += 1;
         let mut mission = self.mission.take();
