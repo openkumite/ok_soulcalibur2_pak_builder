@@ -11,6 +11,7 @@ use kumite_sdk::{
     ui::{Color32 as C, Painter},
     Key,
 };
+use ok_pak_party::{Mode as Party, Play as How};
 use serde::{Deserialize, Serialize};
 
 /// Time Attack's courses and Extra Survival's kinds.
@@ -37,6 +38,7 @@ enum Page {
     WeaponMaster,
     Museum,
     Demo,
+    Party,
     Options,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -47,16 +49,19 @@ enum Go {
     NewGame,
     Settings,
     Records,
+    /// OpenKumite's own (`party.rs`).
+    Party(How, Party),
 }
 type Item = (&'static str, &'static str, Go);
 const WEAPON_MASTER: [Item; 3] =
     [("Continue", "Continue Weapon Master from where you\nleft off.", Go::Play(Mode::WeaponMaster, 0)), ("New Game", "Start Weapon Master from the beginning.", Go::NewGame), MUSEUM];
 const MUSEUM: Item = ("Museum", "View a variety of acquired items.", Go::Open(Page::Museum));
-const LEFT: [Item; 5] = [
+const LEFT: [Item; 6] = [
     ("Original", "Play various modes.", Go::Open(Page::Original)),
     ("Extra", "Play the additional modes.", Go::Open(Page::Extra)),
     ("Weapon Master", "Travel the lands collecting weapons.\n(1-Player)", Go::Open(Page::WeaponMaster)),
     MUSEUM,
+    ("4 Players", "Battle with up to four fighters,\nhere or online.", Go::Open(Page::Party)),
     ("Options", "Change various settings.", Go::Open(Page::Options)),
 ];
 impl Page {
@@ -114,6 +119,11 @@ impl Page {
                 ("Opening (Home Ver.)", "View the consumer version opening movie.", Go::Movie(0)),
                 ("Opening (Arcade Ver.)", "View the arcade version opening movie.", Go::Movie(1)),
                 ("Ending (Arcade Ver.)", "View the arcade version ending movie.", Go::Movie(2)),
+            ],
+            Self::Party => &[
+                ("2 vs 2", "Two against two. The computer plays the\nseats nobody takes. (1 to 4 Players)", Go::Party(How::Here, Party::Teams)),
+                ("Free for All", "Each against all. The computer plays the\nseats nobody takes. (1 to 4 Players)", Go::Party(How::Here, Party::Free)),
+                ("Online", "Battle players at other computers:\n1 vs 1, 2 vs 2 or free for all.", Go::Party(How::Host, Party::Duel)),
             ],
             Self::Options => &[("Game Settings", "Change game settings.", Go::Settings), ("Records", "View game records.", Go::Records)],
         }
@@ -367,6 +377,7 @@ impl Play {
             }
             Go::Settings => self.screen = Screen::Settings,
             Go::Records => self.screen = Screen::Records,
+            Go::Party(play, mode) => self.open_party(play, mode, &[]),
         }
         self.row = 0;
     }
@@ -558,7 +569,7 @@ pub(super) fn shape(fighter: usize, costume: usize) -> usize {
     let tile = tile(fighter, costume);
     50 + tile - usize::from(tile >= 33)
 }
-const FRAME: usize = 71;
+pub(super) const FRAME: usize = 71;
 const MASK: usize = 72;
 const QUESTION: usize = 73;
 pub(super) const LOCKED: usize = 74;
@@ -822,6 +833,10 @@ pub(super) const REEL: [&[(usize, usize)]; 16] = [
 ];
 /// How many of them are always there.
 const OPEN: usize = 11;
+/// One of the arenas that need not be won.
+pub(super) fn any_arena(n: usize) -> usize {
+    REEL[1 + n % (OPEN - 1)][0].1
+}
 /// The ticks the reel moves on.
 const ROLL: usize = 8;
 pub fn arenas(game: &mut Play, p: &Painter) -> Result<()> {
@@ -1001,7 +1016,7 @@ mod tests {
             for (mode, variant) in Mode::ALL.map(|m| (m, 0)).into_iter().chain([(Mode::TimeAttack, 1), (Mode::TimeAttack, 2)]).chain(more) {
                 assert_eq!(Menu::at(mode, variant, shows.clone()).chosen().2, Go::Play(mode, variant));
             }
-            assert_eq!(shows.left().len(), if shows.extras.is_empty() { 3 } else { 5 });
+            assert_eq!(shows.left().len(), if shows.extras.is_empty() { 4 } else { 6 });
             // (only what was won is there)
             assert_eq!(shows.items(Page::Extra).len(), if shows.extras.is_empty() { 0 } else { 4 });
         }

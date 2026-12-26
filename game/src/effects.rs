@@ -84,7 +84,9 @@ impl Effects {
         if clip.w <= 0. {
             return Ok(());
         }
-        self.marks[id] = Some(Vec2::new(0.5, -0.5) * clip.truncate().truncate() / clip.w + Vec2::splat(0.5));
+        if let Some(mark) = self.marks.get_mut(id) {
+            *mark = Some(Vec2::new(0.5, -0.5) * clip.truncate().truncate() / clip.w + Vec2::splat(0.5));
+        }
         if hit.age >= 15 {
             return Ok(());
         }

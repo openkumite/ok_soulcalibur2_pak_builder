@@ -1,5 +1,5 @@
 //! Hash simulation state using the same widths on wasm and native.
-use super::Fight;
+use super::{melee::Melee, Actor, Fight};
 use std::hash::{Hash, Hasher};
 struct Digest(u64);
 impl Hasher for Digest {
@@ -18,6 +18,18 @@ impl Hasher for Digest {
         self.write_i64(x as i64);
     }
 }
+impl Actor {
+    fn digest(&self, mut h: &mut Digest) {
+        (self.slot, self.style.owner, self.action, self.frame, self.life, self.landed, &self.input, self.follow, self.stance_follow, self.queue, (self.charge, self.charge_broken, self.owed))
+            .hash(&mut h);
+        (self.position.to_array().map(f32::to_bits), self.elevation.to_bits(), self.yaw.to_bits(), self.fall_distance.to_bits()).hash(&mut h);
+        self.travel.hash(&mut h);
+        self.response.hash_fields().hash(&mut h);
+        for style in &self.other_styles {
+            style.owner.hash(&mut h);
+        }
+    }
+}
 impl Fight {
     pub fn checksum(&self, seed: u64) -> u64 {
         let mut h = Digest(seed);
@@ -25,13 +37,21 @@ impl Fight {
         self.right.to_array().map(f32::to_bits).hash(&mut h);
         self.pair.as_ref().map(super::grapple::Pair::hash_fields).hash(&mut h);
         for p in &self.actors {
-            (p.slot, p.style.owner, p.action, p.frame, p.life, p.landed, &p.input, p.follow, p.stance_follow, p.queue, (p.charge, p.charge_broken, p.owed)).hash(&mut h);
-            (p.position.to_array().map(f32::to_bits), p.elevation.to_bits(), p.yaw.to_bits(), p.fall_distance.to_bits()).hash(&mut h);
-            p.travel.hash(&mut h);
-            p.response.hash_fields().hash(&mut h);
-            for style in &p.other_styles {
-                style.owner.hash(&mut h);
-            }
+            p.digest(&mut h);
+        }
+        h.finish()
+    }
+}
+impl Melee {
+    pub fn checksum(&self, seed: u64) -> u64 {
+        let mut h = Digest(seed);
+        (self.time, self.result, self.wins, self.round, self.finished, self.opening, self.beaten.map(|b| b.map(|b| b.0)), self.ring_out).hash(&mut h);
+        self.right.to_array().map(f32::to_bits).hash(&mut h);
+        for d in &self.duels {
+            (d.seats, d.mutual, d.freeze, d.right.to_array().map(f32::to_bits), d.pair.as_ref().map(super::grapple::Pair::hash_fields)).hash(&mut h);
+        }
+        for p in &self.actors {
+            p.digest(&mut h);
         }
         h.finish()
     }

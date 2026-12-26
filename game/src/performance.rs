@@ -119,7 +119,7 @@ impl Framing {
         }
         Self { center: (low + high) * 0.5, points, head, ground }
     }
-    pub(super) fn fight_height(bodies: &[Self; 2], focus: f32) -> (f32, f32) {
+    pub(super) fn fight_height(bodies: &[Self], focus: f32) -> (f32, f32) {
         let mut top = focus + 1.08;
         let mut bottom = focus - 1.08;
         for point in bodies.iter().flat_map(|body| &body.points) {

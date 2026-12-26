@@ -7,10 +7,11 @@ use super::light::{self, Lighting, Patch};
 use super::performance::{Framing, NUMBER};
 use super::result::Lens;
 use super::{Cut, Shot};
-use crate::rules::{data::record, feet::Feet, hands::Hands, Action, Actor, Fight};
+use crate::rules::{data::record, feet::Feet, hands::Hands, melee::Melee, Action, Actor, Fight, Impact};
 use anyhow::{ensure, Context, Result};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use kumite_sdk::scene::{Filter, Scene as Camera, Shadow, Surface, Vertex};
+use ok_pak_party::SEATS;
 use ok_soulcalibur2_converter::{
     archive::sections,
     fighter_slot,
@@ -451,23 +452,26 @@ impl<G: Gpu> Preview<G> {
 }
 pub(super) struct Scene {
     arena: Preview<Sdk>,
-    players: [Player<Sdk>; 2],
+    players: Vec<Player<Sdk>>,
     pub effects: Effects,
     lens: Option<Lens>,
     shot: Option<Shot>,
-    disappeared: [bool; 2],
+    disappeared: Vec<bool>,
+    /// In a fight of four: over each head, in the picture's width and height.
+    pub heads: [Option<Vec2>; SEATS],
     weapon_only: bool,
 }
 impl Scene {
-    pub fn load(root: &Path, r: &Sdk, stage: Preview<Sdk>, fight: &Fight, outfits: [usize; 2]) -> Result<Self> {
+    pub fn load(root: &Path, r: &Sdk, stage: Preview<Sdk>, actors: &[Actor], outfits: &[usize]) -> Result<Self> {
         Ok(Self {
             arena: stage,
-            disappeared: [false; 2],
+            disappeared: Vec::new(),
+            heads: [None; SEATS],
             weapon_only: false,
             shot: None,
             lens: None,
             effects: Effects::load(root)?,
-            players: [Player::load(r, root, &fight.actors[0], outfits[0])?, Player::load(r, root, &fight.actors[1], outfits[1])?],
+            players: actors.iter().zip(outfits).map(|(actor, &outfit)| Player::load(r, root, actor, outfit)).collect::<Result<_>>()?,
         })
     }
     fn performance(&mut self, r: &Sdk, fight: &Fight, cut: Cut) -> Result<Camera> {
@@ -525,7 +529,7 @@ impl Scene {
     pub fn prepare(&mut self, r: &Sdk, fight: &Fight, cut: Option<Cut>, replay: Option<f32>, speech: f32) -> Result<Camera> {
         self.shot = cut.map(|c| c.shot);
         self.weapon_only = cut.is_none() && fight.mission.as_ref().is_some_and(|m| m.hide_body());
-        self.disappeared = fight.actors.each_ref().map(|a| cut.is_none() && a.fall_distance > 4.5);
+        self.disappeared = fight.actors.iter().map(|a| cut.is_none() && a.fall_distance > 4.5).collect();
         if let Some(take) = cut {
             if let Some((seat, _)) = take.clip(fight) {
                 self.players[seat].speech = speech;
@@ -576,24 +580,82 @@ impl Scene {
         let slope = self.arena.light.slope();
         let [ga, gb] = [a, b].map(|p| light::surface(&self.arena.stage.floor, p).map_or(p.y, |(y, _)| y));
         cam.shadow = Some(Shadow { toward: [slope.x, 1., slope.y], floor: ga.min(gb), alpha: 0.54, around: [a, b].map(|p| p.to_array()) });
+        self.flourish(r, &mut cam, &fight.actors, &fight.impacts, fight.finished)?;
+        Ok(cam)
+    }
+    /// The dust, sparks, glow and trails of the fighters.
+    fn flourish(&mut self, r: &Sdk, cam: &mut Camera, actors: &[Actor], impacts: &[Option<Impact>], finished: usize) -> Result<()> {
         self.effects.begin();
-        for (i, p) in self.players.iter().enumerate() {
-            let actor = &fight.actors[i];
+        for (i, (actor, p)) in actors.iter().zip(&self.players).enumerate() {
             if actor.action == Action::Down && actor.fall_distance == 0. && actor.frame < 16 {
-                self.effects.dust(actor.position.with_y([ga, gb][i]), actor.frame, &cam);
+                let at = actor.position + Vec3::Y * actor.elevation;
+                let ground = light::surface(&self.arena.stage.floor, at).map_or(at.y, |(y, _)| y);
+                self.effects.dust(at.with_y(ground), actor.frame, cam);
             }
-            if let Some(hit) = &fight.impacts[i] {
-                self.effects.contact(i, hit, &p.body.model, &mut cam, r.aspect)?;
+            if let Some(hit) = &impacts[i] {
+                self.effects.contact(i, hit, &p.body.model, cam, r.aspect)?;
             }
-            self.effects.aura(actor, &p.body.model, &mut cam)?;
-            if fight.finished < 5
+            self.effects.aura(actor, &p.body.model, cam)?;
+            if finished < 5
                 && let Action::Strike(id) = actor.action
                 && actor.style.strikes[id].mask & 0x00f0_0000 != 0
             {
-                self.effects.trail(actor, fight.finished);
+                self.effects.trail(actor, finished);
             }
         }
+        Ok(())
+    }
+    /// A fight of four, the camera as far as it takes to see all who are left.
+    pub fn prepare_four(&mut self, r: &Sdk, melee: &Melee) -> Result<Camera> {
+        (self.shot, self.weapon_only) = (None, false);
+        self.disappeared = melee.actors.iter().map(|a| a.fall_distance > 4.5).collect();
+        let fight = melee.view();
+        let [a, b] = melee.span();
+        let shrine = self.arena.id == 20;
+        let mut target = (a + b) * 0.5 + Vec3::Y * if shrine { 1.0 } else { 1.08 };
+        let separation = a.distance(b);
+        let distance = (3.82 + 0.78 * (separation - 1.6).max(0.)).max((separation + 2.5) / (r.aspect * 0.72));
+        let side = melee.right.cross(Vec3::Y);
+        let mut bodies = Vec::new();
+        for (actor, player) in melee.actors.iter().zip(&mut self.players) {
+            bodies.push(player.pose(r, actor, &self.arena.stage.floor, Source::Local(&fight, None))?);
+        }
+        let heads: Vec<Vec3> = bodies.iter().map(|b| b.head).collect();
+        let mut i = 0;
+        bodies.retain(|_| (melee.alive(i), i += 1).0);
+        let (focus, half_height) = if bodies.is_empty() { (target.y, 1.08) } else { Framing::fight_height(&bodies, target.y) };
+        target.y = focus;
+        let (distance, elevation, fov) = if shrine { (distance * 1.52, 0.70, 0.435) } else { (distance, 1.15, 0.66) };
+        let distance = distance.max(half_height / (0.5_f32 * fov).tan() + 0.42);
+        let far = (melee.opening as f32 / 60. - 1.).max(0.);
+        let back = 1. + 1.4 * far * far;
+        let (distance, elevation) = (distance * back, elevation * back);
+        let eye = target + side * distance + Vec3::Y * elevation;
+        let mut cam = Camera::new(eye.to_array(), target.to_array(), fov);
+        // (as for two: room for the nearest and its weapon, but not without the floor at the lower edge)
+        let depth = melee.actors.iter().map(|p| side.dot(p.position - target)).fold(0., f32::max);
+        let height = eye.y - a.y.min(b.y);
+        let floor = height / ((eye.y - target.y).atan2(distance) + fov * 0.5).sin() * (fov * 0.5).cos();
+        // (a wall in between is cut no further than past itself: four stand far apart, with much floor before them)
+        let wall = fight.before_wall(target, eye).distance(eye);
+        let limit = if wall < 0.01 { floor * 0.95 } else { wall + 0.6 };
+        cam.clip = [(distance - depth - 2.25).min(limit).max(0.1), 10000.];
+        self.arena.lighting(&mut cam, melee.time + melee.finished);
+        self.arena.stage.run(r, melee.time + melee.finished);
+        let slope = self.arena.light.slope();
+        let ground = [a, b].map(|p| light::surface(&self.arena.stage.floor, p).map_or(p.y, |(y, _)| y));
+        cam.shadow = Some(Shadow { toward: [slope.x, 1., slope.y], floor: ground[0].min(ground[1]), alpha: 0.54, around: [a, b].map(|p| p.to_array()) });
+        self.flourish(r, &mut cam, &melee.actors, &melee.impacts, melee.finished)?;
+        let view = super::gpu::projection(&cam, r.aspect);
+        self.heads = std::array::from_fn(|i| {
+            let clip = view * (heads[i] + Vec3::Y * 0.34).extend(1.);
+            (melee.alive(i) && clip.w > 0.).then(|| Vec2::new(0.5, -0.5) * clip.truncate().truncate() / clip.w + Vec2::splat(0.5))
+        });
         Ok(cam)
+    }
+    /// Fighter `i` takes the first place: the winner of four, for the scene after the match.
+    pub fn first(&mut self, i: usize) {
+        self.players.swap(0, i);
     }
     pub fn draw(&self, mut cam: Camera) -> Camera {
         let mut meshes = Vec::new();
@@ -605,7 +667,7 @@ impl Scene {
                 Some(Shot::Result | Shot::Parting(_)) if i != 0 => continue,
                 _ => {}
             }
-            if self.disappeared[i] {
+            if self.disappeared.get(i) == Some(&true) {
                 continue;
             }
             if !self.weapon_only || i == 0 || p.weapon.is_none() {

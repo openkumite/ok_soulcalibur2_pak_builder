@@ -18,16 +18,20 @@ game = []
 [dependencies]
 anyhow.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
+ggrs = "=0.13.0"
 glam = { version = "=0.34.3", features = ["bytemuck", "libm", "scalar-math", "serde"] }
 ok_pak_assets = { git = "https://github.com/openkumite/ok_pak_common", branch = "main" }
 kumite_fs = { git = "https://github.com/openkumite/openkumite", branch = "main" }
+kumite_net = { git = "https://github.com/openkumite/openkumite", branch = "main", features = ["runtime"] }
 kumite_sdk = { git = "https://github.com/openkumite/openkumite", branch = "main", features = ["ui"] }
 ok_pak_common.workspace = true
+ok_pak_party = { git = "https://github.com/openkumite/ok_pak_common", branch = "main" }
 ok_soulcalibur2_converter.workspace = true
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 
 [dev-dependencies]
+ok_pak_party = { git = "https://github.com/openkumite/ok_pak_common", branch = "main", features = ["testing"] }
 sha2 = "0.11"
 
 [lints]

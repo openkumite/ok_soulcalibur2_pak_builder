@@ -191,6 +191,17 @@ The converter supplies the chapter text, 58 locations, 116 objective description
 
 The PCSX2 Practice measurements and the mission table checks are separate. The [strategy guide](https://www.piggyback.com/en/wp-content/uploads/sites/7/2020/04/SCII_E_SamplePages.pdf#page=5) lists 400 EXP for the first locations. The port uses the US mission table value of 380. Some named enemy assignments, random pools, stage variants, dungeon modifiers, healing and tutorial steps are provisional. Shops currently cover weapons only. The [US manual](https://www.videogamemanual.com/PS2/Soul%20Calibur%20II%20%28USA%29.pdf#page=9), [campaign guide](https://gamefaqs.gamespot.com/ps2/471044-soulcalibur-ii/faqs/29273) and [unlock guide](https://gamefaqs.gamespot.com/ps2/471044-soulcalibur-ii/cheats) describe the console progression.
 
+## Four players and online
+
+Mode Select → **4 Players** has 2 vs 2 and a free-for-all at this computer, and 1 vs 1, 2 vs 2 or a free-for-all online. The original game has none of these.
+
+- **At this computer**: one to four players, each with a pad (two can share the keyboard). The computer plays the seats nobody takes, at the level you set.
+- **Online**: one player hosts a room and gives its code to the others, who choose Join a Room and type it. Each computer plays one seat. All need the same disc’s files, the same version of the game and the same [matchbox](https://github.com/johanhelsing/matchbox) server, set in the Server row. There is no public server: run `matchbox_server` on a computer all of you can reach.
+- **At the table** the directions choose a fighter, the first attack button moves to the next seat (in 2 vs 2 the first two seats are a team), Kick is Ready and Back leaves. The match starts when everyone is ready, in an arena drawn by lot.
+- **The rules** are the game’s own. Everyone faces the nearest enemy and only strikes that one; partners cannot hurt each other. Whoever is out of life or out of the ring is out of the round, the last team standing wins it, and two rounds win the match. When the time is up the most life wins.
+
+These matches count in no records and earn no gold.
+
 ## Versus with rollback
 
 Both players must use the same build, pack, fighters, costumes and arena. On desktop, run the host command on one machine and the guest command on the other. Each player uses the first local controller. Use a private room code.

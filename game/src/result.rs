@@ -108,7 +108,7 @@ impl Play {
         fight.actors[0].elevation = fight.floor_height(at).unwrap_or(0.);
         let r = super::Sdk::default();
         let arena = super::view::Preview::load(&self.root, &r, stage, self.polished)?;
-        self.scene = Some(super::view::Scene::load(&self.root, &r, arena, &fight, [hero.outfit, 0])?);
+        self.scene = Some(super::view::Scene::load(&self.root, &r, arena, &fight.actors, &[hero.outfit, 0])?);
         self.stage = STAGES.iter().position(|&s| s == stage).context("no home")?;
         self.fight = Some(fight);
         self.cut = Some(super::Cut { shot: Shot::Result, tick: 0, take });

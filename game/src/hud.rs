@@ -3,12 +3,17 @@ use super::{
     data, menu, pause,
     performance::{Cut, Shot, NUMBER},
     records::List,
-    voices::{called, Call},
+    voices::{called, called_four, Call},
     Mode, Play, Screen, EXTRA,
 };
-use crate::rules::{data::Level, Fight, Impact, CALL, STAGES};
+use crate::rules::{
+    data::Level,
+    melee::{Melee, Rule},
+    Fight, Impact, CALL, LIFE, STAGES,
+};
 use anyhow::{Context, Result};
 use kumite_sdk::ui::{pos2, vec2, Color32 as C, Painter, Rect, Texture, TextureId};
+use ok_pak_party::SEATS;
 use ok_soulcalibur2_converter::{archive::sections, texture};
 use std::{collections::BTreeMap, path::Path};
 
@@ -133,63 +138,134 @@ fn corners(b: &Board, game: &Play, fight: &Fight, whole: bool) {
         b.spaced(SMALL, 0, [140. - out, y], &left);
     }
 }
-fn battle(b: &mut Board, fight: &Fight, art: &[Shown]) {
-    let [beyond, above] = b.beyond();
+/// A gauge with its fighter's name, `down` from the first ones' place.
+struct Gauge {
+    right: bool,
+    down: f32,
+    /// How much of it is there, and how much of that is filled already.
+    ratio: f32,
+    filled: f32,
+    slot: usize,
+    /// The rounds won, and to win.
+    lamps: (u8, u8),
+}
+/// A part of the battle's pictures, from the middle of the window's upper edge.
+fn part(b: &Board, art: &[Shown], index: usize, src: [f32; 4], [x, y, right, bottom]: [f32; 4], mirror: bool) {
+    let (id, size) = art[index];
+    let [w, h] = size.map(|v| v as f32);
+    let [u, v, u2, v2] = src;
+    let (l, r) = if mirror { (u2 - 0.5, u + 0.5) } else { (u + 0.5, u2 - 0.5) };
+    let uv = Rect::from_min_max(pos2(l / w, (v + 0.5) / h), pos2(r / w, (v2 - 0.5) / h));
+    let [_, above] = b.beyond();
+    b.p.image(id, b.rect([320. + x, y - above, 320. + right, bottom - above]), uv, C::WHITE);
+}
+fn gauge(b: &Board, art: &[Shown], g: &Gauge) {
     // (the frames keep to the window's edges)
-    let half = 320. + beyond.min(128.);
-    let image = |index: usize, src: [f32; 4], [x, y, right, bottom]: [f32; 4], mirror: bool| {
-        let (id, size) = art[index];
-        let [w, h] = size.map(|v| v as f32);
-        let [u, v, u2, v2] = src;
-        let (l, r) = if mirror { (u2 - 0.5, u + 0.5) } else { (u + 0.5, u2 - 0.5) };
-        let uv = Rect::from_min_max(pos2(l / w, (v + 0.5) / h), pos2(r / w, (v2 - 0.5) / h));
-        b.p.image(id, b.rect([320. + x, y - above, 320. + right, bottom - above]), uv, C::WHITE);
-    };
-    let filled = ((CALL - fight.opening.min(CALL)) as f32 / 45.).min(1.);
-    for (id, actor) in fight.actors.iter().enumerate() {
-        let right = id == 1;
-        let side = |a: f32, b: f32, top: f32, bottom: f32| if right { [a, top, b, bottom] } else { [-b, top, -a, bottom] };
-        // Stretch only the straight run between the two silver fittings.
-        let outside = half - 11.;
-        image(0, [0., 0., 100., 42.], side(outside - 100., outside, 27., 69.), right);
-        image(0, [100., 0., 220., 42.], side(98., outside - 100., 27., 69.), right);
-        image(0, [220., 0., 264., 42.], side(54., 98., 27., 69.), right);
-        let ratio = (actor.life as f32 / fight.mission.as_ref().map_or(fight.life, |m| m.max_life[id]) as f32).clamp(0., 1.);
-        if ratio > 0. {
-            image(if ratio <= 0.25 { 3 } else { 2 }, [1., 0., 14., 16.], side(57., 57. + (outside - 68.) * ratio * filled, 30., 47.), right);
-        }
-        let (a, row, b) = NAMES[actor.slot];
-        let y = (20 * row) as f32;
-        image(11, [a as f32, y, b as f32, y + 20.], side(outside - 15. - (b - a) as f32, outside - 15., 51., 71.), false);
-        // (a mission has the fighters' portraits there)
-        for j in 0..if fight.mission.is_some() { 0 } else { fight.target_wins } {
-            let x = 56. + 22. * j as f32;
-            image(4, [0., 0., 27., 20.], side(x - 13., x + 14., 49., 69.), right);
-            if j < fight.wins[id] {
-                image(5, [0., 0., 16., 16.], side(x - 8., x + 8., 52., 68.), right);
-            }
+    let outside = 320. + b.beyond()[0].min(128.) - 11.;
+    let right = g.right;
+    let side = |a: f32, b: f32, top: f32, bottom: f32| if right { [a, top + g.down, b, bottom + g.down] } else { [-b, top + g.down, -a, bottom + g.down] };
+    // Stretch only the straight run between the two silver fittings.
+    part(b, art, 0, [0., 0., 100., 42.], side(outside - 100., outside, 27., 69.), right);
+    part(b, art, 0, [100., 0., 220., 42.], side(98., outside - 100., 27., 69.), right);
+    part(b, art, 0, [220., 0., 264., 42.], side(54., 98., 27., 69.), right);
+    if g.ratio > 0. {
+        part(b, art, if g.ratio <= 0.25 { 3 } else { 2 }, [1., 0., 14., 16.], side(57., 57. + (outside - 68.) * g.ratio * g.filled, 30., 47.), right);
+    }
+    let (from, row, to) = NAMES[g.slot];
+    let y = (20 * row) as f32;
+    part(b, art, 11, [from as f32, y, to as f32, y + 20.], side(outside - 15. - (to - from) as f32, outside - 15., 51., 71.), false);
+    let (won, all) = g.lamps;
+    for j in 0..all {
+        let x = 56. + 22. * j as f32;
+        part(b, art, 4, [0., 0., 27., 20.], side(x - 13., x + 14., 49., 69.), right);
+        if j < won {
+            part(b, art, 5, [0., 0., 16., 16.], side(x - 8., x + 8., 52., 68.), right);
         }
     }
-    image(1, [0., 0., 136., 62.], [-68., 9., 68., 71.], false);
-    let left = fight.time_limit().saturating_sub(fight.time).div_ceil(60);
-    let (text, late) = if fight.training || fight.time_limit() == usize::MAX { ("\u{4}".into(), false) } else { (left.to_string(), left < 10) };
+}
+/// The seconds left; None: no limit.
+fn clock(b: &Board, art: &[Shown], left: Option<usize>) {
+    part(b, art, 1, [0., 0., 136., 62.], [-68., 9., 68., 71.], false);
+    let late = left.is_some_and(|l| l < 10);
     let style = Style { face: TITLE, scale: [0.649; 2], ink: if late { board::RED } else { board::WHITE }, color: C::WHITE, add: !late };
-    b.write(0, [320., 22.6 - above], style, &text);
+    b.write(0, [320., 22.6 - b.beyond()[1]], style, &left.map_or("\u{4}".into(), |l| l.to_string()));
+}
+fn filled(opening: usize) -> f32 {
+    ((CALL - opening.min(CALL)) as f32 / 45.).min(1.)
+}
+fn battle(b: &Board, fight: &Fight, art: &[Shown]) {
+    for (id, actor) in fight.actors.iter().enumerate() {
+        let ratio = (actor.life as f32 / fight.mission.as_ref().map_or(fight.life, |m| m.max_life[id]) as f32).clamp(0., 1.);
+        // (a mission has the fighters' portraits there)
+        let lamps = if fight.mission.is_some() { (0, 0) } else { (fight.wins[id], fight.target_wins) };
+        gauge(b, art, &Gauge { right: id == 1, down: 0., ratio, filled: filled(fight.opening), slot: actor.slot, lamps });
+    }
+    let left = fight.time_limit().saturating_sub(fight.time).div_ceil(60);
+    clock(b, art, (!fight.training && fight.time_limit() != usize::MAX).then_some(left));
+}
+/// The seats' colours in a fight of more than two, or online.
+pub(super) const SEAT_COLOURS: [C; SEATS] = [C::from_rgb(255, 112, 84), C::from_rgb(255, 196, 64), C::from_rgb(96, 172, 255), C::from_rgb(110, 232, 150)];
+/// Two gauges on each side, and over each head whose it is.
+fn four(b: &Board, m: &Melee, art: &[Shown], names: &[String; SEATS], heads: &[Option<glam::Vec2>; SEATS]) {
+    let [beyond, above] = b.beyond();
+    for (i, actor) in m.actors.iter().enumerate() {
+        let (right, down) = (i >= 2, if i % 2 == 0 { 0. } else { 45. });
+        // (a team's rounds are by its first)
+        let lamps = if m.rule == Rule::Teams && i % 2 == 1 { (0, 0) } else { (m.wins[m.rule.team(i)], Melee::WINS) };
+        let ratio = (actor.life as f32 / LIFE as f32).clamp(0., 1.);
+        gauge(b, art, &Gauge { right, down, ratio, filled: filled(m.opening), slot: actor.slot, lamps });
+        let (x, across) = (107. + beyond.min(128.) * 0.3, if right { -1 } else { 1 });
+        let colour = if m.alive(i) { SEAT_COLOURS[i] } else { C::from_gray(110) };
+        b.text(SMALL, across, [320. + if right { x } else { -x }, 52. + down - above], 0.8, colour, &names[i]);
+        if let Some(head) = heads[i] {
+            let screen = b.p.screen;
+            let [x, y] = b.at(screen.min + vec2(head.x * screen.width(), head.y * screen.height()));
+            b.text(SMALL, 0, [x + 1., y - 15.], 0.8, C::BLACK, &names[i]);
+            b.text(SMALL, 0, [x, y - 16.], 0.8, colour, &names[i]);
+        }
+    }
+    clock(b, art, Some(crate::rules::LIMIT.saturating_sub(m.time).div_ceil(60)));
+    if m.opening > 0 {
+        called_out(b, m.opening, &called_four(m));
+    }
+    if let Some((_, words)) = m.verdict() {
+        b.shout(words, RESULT, m.finished as f32 - 12., 0.);
+    }
+}
+/// What `party.rs` shows of a match.
+pub(super) enum Match<'a> {
+    Two(&'a Fight),
+    Four(&'a Melee, &'a [String; SEATS], &'a [Option<glam::Vec2>; SEATS]),
+}
+pub(super) fn matched(p: &Painter, art: &mut Art, root: &Path, shown: &Match<'_>) -> Result<()> {
+    let gauges: Vec<Shown> = art.battle(root)?.iter().map(|t| (t.id(), t.size())).collect();
+    let b = Board::new(p, art, root);
+    match shown {
+        Match::Two(fight) => {
+            battle(&b, fight, &gauges);
+            calls(&b, fight);
+        }
+        Match::Four(m, names, heads) => four(&b, m, &gauges, names, heads),
+    }
+    Ok(())
 }
 const FIGHT: Shout = Shout { y: 226., ink: board::SLATE, grow: 3e-4, stretch: 0., drift: 12. };
 const BATTLE: Shout = Shout { y: 150., ink: board::SLATE, grow: 2e-4, stretch: 0., drift: -3. };
 const RESULT: Shout = Shout { y: 308., ink: board::GOLDEN, grow: 1.2e-4, stretch: 3., drift: 0. };
+fn called_out(b: &Board, opening: usize, call: &Call) {
+    let age = (CALL - opening) as f32;
+    let text = match call {
+        Call::Battle(None) => "BA$l8TTLE".into(),
+        Call::Battle(Some(n)) => format!("BA$l8TTLE {n}"),
+        Call::Last => "FINAL BA$l8TTLE".into(),
+    };
+    b.shout(&text, BATTLE, age, age - (CALL - 12) as f32);
+    b.shout("FI$l2GHT!!", FIGHT, age - 60., age - (CALL - 12) as f32);
+}
 /// The call of a round and its result.
 fn calls(b: &Board, fight: &Fight) {
     if fight.opening > 0 {
-        let age = (CALL - fight.opening) as f32;
-        let text = match called(fight) {
-            Call::Battle(None) => "BA$l8TTLE".into(),
-            Call::Battle(Some(n)) => format!("BA$l8TTLE {n}"),
-            Call::Last => "FINAL BA$l8TTLE".into(),
-        };
-        b.shout(&text, BATTLE, age, age - (CALL - 12) as f32);
-        b.shout("FI$l2GHT!!", FIGHT, age - 60., age - (CALL - 12) as f32);
+        called_out(b, fight.opening, &called(fight));
     }
     let Some(winner) = fight.result else { return };
     let out = fight.ring_out;
@@ -396,7 +472,7 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
                     pause::practice(&mut b, &training.setup, (fight.last_damage, fight.last_percent), training.combo, training.last);
                 }
             } else {
-                battle(&mut b, fight, &gauges);
+                battle(&b, fight, &gauges);
                 if !game.paused() && !fight.training {
                     corners(&b, game, fight, true);
                 }

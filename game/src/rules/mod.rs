@@ -11,6 +11,7 @@ mod ground;
 pub mod hands;
 pub mod master;
 mod maxi;
+pub mod melee;
 mod movement;
 pub mod practice;
 mod reaction;
@@ -587,6 +588,8 @@ pub struct Fight {
     shoe_contact: bool,
     opponents: cpu::Opponents,
     pair: Option<grapple::Pair>,
+    /// Whose blows and grabs can reach the other (`melee.rs`: not a bystander's).
+    reaches: [bool; 2],
 }
 impl Fight {
     pub fn match_over(&self) -> bool {
@@ -601,11 +604,11 @@ impl Fight {
     pub fn equipped(root: &Path, picks: [usize; 2], stage: usize, weapons: [usize; 2]) -> Result<Self> {
         anyhow::ensure!(STAGES.contains(&stage), "unknown arena record");
         let actors = [Actor::new(root, picks[0], stage + picks[1] % 18, weapons[0])?, Actor::new(root, picks[1], stage + 3 + picks[0] % 18, weapons[1])?];
-        let mut this = Self::from_actors(actors, arena::Arena::load(root, stage)?);
+        let mut this = Self::from_actors(actors, Arc::new(arena::Arena::load(root, stage)?));
         this.reset();
         Ok(this)
     }
-    fn from_actors(actors: [Actor; 2], arena: arena::Arena) -> Self {
+    fn from_actors(actors: [Actor; 2], arena: Arc<arena::Arena>) -> Self {
         Self {
             actors,
             time: 0,
@@ -628,12 +631,13 @@ impl Fight {
             finished: 0,
             call: false,
             opening: 0,
-            arena: Arc::new(arena),
+            arena,
             ring_out: [false; 2],
             right: Vec3::X,
             shoe_contact: false,
             pair: None,
             opponents: Default::default(),
+            reaches: [true; 2],
         }
     }
     /// `to`, unless a wall is between it and `from`.
@@ -748,14 +752,7 @@ impl Fight {
             }
             return;
         }
-        if self.freeze > 0 {
-            if self.pair.is_none() {
-                let facing = self.facing_sign();
-                for (i, actor) in self.actors.iter_mut().enumerate() {
-                    actor.input.during_stop(input[i], if i == 0 { facing } else { -facing });
-                }
-            }
-            self.freeze -= 1;
+        if self.stopped(input) {
             return;
         }
         if self.mission.as_mut().and_then(|m| m.lesson.as_mut()).is_some_and(master::Lesson::speak) {
@@ -778,6 +775,20 @@ impl Fight {
         }
         self.mission = mission;
         self.finish_tick();
+    }
+    /// A tick of hit stop, if there is one.
+    fn stopped(&mut self, input: [Pad; 2]) -> bool {
+        if self.freeze == 0 {
+            return false;
+        }
+        if self.pair.is_none() {
+            let facing = self.facing_sign();
+            for (i, actor) in self.actors.iter_mut().enumerate() {
+                actor.input.during_stop(input[i], if i == 0 { facing } else { -facing });
+            }
+        }
+        self.freeze -= 1;
+        true
     }
     fn exchange(&mut self, input: [Pad; 2]) {
         let previous = self.actors.each_ref().map(|a| a.position);
@@ -819,7 +830,7 @@ impl Fight {
                 (axis.dot(direction) > 0.75).then_some(axis)
             })
             .unwrap_or(direction);
-        let separate = self.actors.iter().all(|p| !p.airborne() && !p.downed());
+        let separate = self.reaches.contains(&true) && self.actors.iter().all(|p| !p.airborne() && !p.downed());
         let mut gap = if separate { (0.65 - delta.length()).max(0.) } else { 0. };
         // A foot passing low through an attack is not a planted shoe.
         // It must not move both roots before the weapon is sampled.
@@ -862,18 +873,21 @@ impl Fight {
         }
         let mut contacts = [None, None];
         let mut passed = [false; 2];
-        let clash = self.clash(&last);
+        let clash = if self.reaches == [true; 2] { self.clash(&last) } else { None };
         if let Some(point) = clash {
             self.throw_off(point, direction);
         }
         for (i, p) in self.actors.iter().enumerate() {
-            if let Some(id) = p.active().filter(|_| clash.is_none()) {
+            if let Some(id) = p.active().filter(|_| clash.is_none() && self.reaches[i]) {
                 let hit = &p.style.strikes[id];
                 let defender = &self.actors[1 - i];
                 if !hit.blow.accepts(defender) {
                     continue;
                 }
                 let Some((guard, deflected)) = defense(defender.action, defender.frame, hit.level) else { continue };
+                // (busy with another, a fighter wards off only what comes from before it)
+                let sees = self.reaches[1 - i] || Vec3::new(defender.yaw.sin(), 0., defender.yaw.cos()).dot(p.position - defender.position) > 0.;
+                let (guard, deflected) = (guard && sees, deflected && sees);
                 let guard = guard && !(hit.breaks_guard && p.charge.level >= p.arms.mark);
                 let drilled = self.training && i == 0;
                 let guard = guard && !(drilled && self.open);
