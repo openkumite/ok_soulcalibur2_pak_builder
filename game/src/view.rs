@@ -9,7 +9,7 @@ use super::result::Lens;
 use super::{Cut, Shot};
 use crate::rules::{data::record, feet::Feet, hands::Hands, melee::Melee, Action, Actor, Fight, Impact};
 use anyhow::{ensure, Context, Result};
-use glam::{Mat4, Quat, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use kumite_sdk::scene::{Filter, Scene as Camera, Shadow, Surface, Vertex};
 use ok_pak_party::SEATS;
 use ok_soulcalibur2_converter::{
@@ -127,13 +127,14 @@ impl<G: Gpu> Object<G> {
             }
             let mut remap = Vec::new();
             let mut vertices = Vec::new();
+            let strength = if group == 3 { super::scenery::strength(slot, image) } else { Vec4::ONE };
             for i in &mut indices {
                 let id = *i as usize;
                 if ids[id] == u32::MAX {
                     ids[id] = vertices.len() as u32;
                     remap.push(id);
                     let v = &model.vertices[id];
-                    vertices.push(Vertex { pos: points[id].0.to_array(), uv: v.uv.to_array(), color: v.color.to_array(), ..Default::default() });
+                    vertices.push(Vertex { pos: points[id].0.to_array(), uv: v.uv.to_array(), color: (v.color * strength).to_array(), ..Default::default() });
                 }
                 *i = ids[id];
             }
@@ -162,7 +163,8 @@ impl<G: Gpu> Object<G> {
                 (_, true, _) => [0.72, 56., if solid { 1. } else { 0. }, 0.],
                 _ => finish.map_or(if solid { [0.13, 30., 1., 0.] } else { [0.055, 24., 0., 0.] }, |f| f.response(solid)),
             };
-            let fog = stage.is_some_and(|s| s.1 & 4 != 0);
+            // Flag 4 keeps the sky and the far scenery out of the fog (PS2 dumps of 160 and 309); the fighters are in it.
+            let fog = stage.is_none_or(|s| s.1 & 4 == 0);
             for v in &mut vertices {
                 if fog {
                     v.normal[3] = 16.;
@@ -443,11 +445,8 @@ impl<G: Gpu> Preview<G> {
             camera.fill = (Vec3::new(1., 0.6, 0.2) * pulse).max(Vec3::ZERO).to_array();
         }
         camera.mirror = (self.polished && self.id == 20).then_some(SHRINE_REFLECTION_PLANE);
-        if let Some((colour, near, far)) = self.light.haze {
-            let slope = 255. / (far - near);
-            camera.background = Some(colour.to_array().map(|c| (c * 255.).round() as u8));
-            camera.fog = Some((colour.to_array(), [255. + near * slope, -0.001 * slope, 0.]));
-        }
+        camera.background = Some([0; 3]);
+        camera.fog = self.light.haze.map(|(colour, line)| (colour.to_array(), line));
     }
 }
 pub(super) struct Scene {

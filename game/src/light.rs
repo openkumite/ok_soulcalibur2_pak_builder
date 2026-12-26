@@ -14,7 +14,8 @@ struct Lamp {
 pub(super) struct Lighting {
     ambient: Vec3,
     lights: [Lamp; 3],
-    pub(super) haze: Option<(Vec3, f32, f32)>,
+    /// The fog's color, and the picture's share (0 to 255) at the eye, its change a millimetre and the least.
+    pub(super) haze: Option<(Vec3, [f32; 3])>,
 }
 
 fn hsv(h: f32, s: f32, v: f32) -> Vec3 {
@@ -83,18 +84,29 @@ impl Lighting {
         }
         let ambient = ambient.unwrap_or(Vec3::splat(0.36)).min(Vec3::ONE);
         // US stage lighting header. Enabled sets include a hue in
-        // sixths of a circle, saturation, intensity and near/far planes.
-        let haze = section.get(0..28).and_then(|h| {
+        // sixths of a circle, saturation, intensity, near/far planes and the
+        // picture's share at the far and the near one (PS2 dumps of 34, 90 and 104 agree).
+        let haze = section.get(0..36).and_then(|h| {
             if h[2] != 1 {
                 return None;
             }
             let (fields, _) = h.as_chunks::<4>();
             let field = |i: usize| f32::from_le_bytes(fields[i]);
-            let (h, s, v, near, far) = (field(1), field(2), field(3), field(5), field(6));
-            if !h.is_finite() || !(0.0..=1.0).contains(&s) || !(0.0..=1.0).contains(&v) || !(0.0..=10000.0).contains(&near) || !far.is_finite() || far <= near + 0.01 {
+            let (h, s, v, near, far, least, most) = (field(1), field(2), field(3), field(5), field(6), field(7), field(8));
+            if !h.is_finite()
+                || !(0.0..=1.0).contains(&s)
+                || !(0.0..=1.0).contains(&v)
+                || !(0.0..=10000.0).contains(&near)
+                || !far.is_finite()
+                || far <= near + 0.01
+                || !(0.0..=1.0).contains(&least)
+                || !(least..=1.0).contains(&most)
+            {
                 return None;
             }
-            Some((hsv(h, s, v), near, far))
+            let slope = 255. * (most - least) / (far - near);
+            // shortcut: nearer than the near plane the share goes on up to 1 instead of staying at `most` (0.95 at the lowest).
+            Some((hsv(h, s, v), [255. * most + near * slope, -0.001 * slope, 255. * least]))
         });
         Self { ambient, lights, haze }
     }
@@ -228,11 +240,12 @@ mod tests {
         assert_eq!(Lighting::read(20, &data).lights[0].colour, Vec3::ONE);
         data[2] = 1;
         assert!(Lighting::read(90, &data).haze.is_none());
-        for (i, v) in [(4, 0.6f32), (8, 0.1), (12, 0.3), (20, 20.), (24, 700.)] {
+        for (i, v) in [(4, 0.6f32), (8, 0.1), (12, 0.3), (20, 20.), (24, 700.), (28, 0.5), (32, 1.)] {
             data[i..i + 4].copy_from_slice(&v.to_le_bytes());
         }
-        let (colour, near, far) = Lighting::read(90, &data).haze.unwrap();
-        assert_eq!((near, far), (20., 700.));
+        let (colour, [eye, slope, least]) = Lighting::read(90, &data).haze.unwrap();
+        let share = |metres: f32| eye + slope * 1000. * metres;
+        assert!((share(20.) - 255.).abs() < 0.01 && (share(700.) - 127.5).abs() < 0.01 && least == 127.5);
         assert!(colour.x > colour.y && colour.y > colour.z);
         data[24..28].copy_from_slice(&f32::NAN.to_le_bytes());
         assert!(Lighting::read(90, &data).haze.is_none());
