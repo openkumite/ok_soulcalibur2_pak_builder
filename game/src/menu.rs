@@ -126,7 +126,7 @@ impl Default for Settings {
         }
     }
 }
-const LEVELS: [(&str, &str); 6] = [
+pub(super) const LEVELS: [(&str, &str); 6] = [
     ("EASY", "EASY: For novice players."),
     ("NORMAL", "NORMAL: For intermediate players."),
     ("HARD", "HARD: For advanced intermediate players."),
@@ -252,7 +252,7 @@ pub(super) fn confirms(key: Key) -> bool {
 pub(super) fn backs(key: Key) -> bool {
     matches!(key, Key::Back | Key::Button(1 | 3))
 }
-fn moved(i: usize, n: usize, key: Key) -> usize {
+pub(super) fn moved(i: usize, n: usize, key: Key) -> usize {
     match key {
         Key::Up => (i + n - 1) % n,
         Key::Down => (i + 1) % n,
@@ -341,13 +341,13 @@ fn head(b: &mut Board<'_>, record: usize, index: usize) -> Result<()> {
     b.image(record, index, [0., 0., 320., 96.], [0., 0., 320., 96.], C::WHITE)?;
     b.image(record, index, [320., 0., 640., 96.], [320., 0., 0., 96.], C::WHITE)
 }
-fn foot(b: &mut Board<'_>, top: f32) {
+pub(super) fn foot(b: &mut Board<'_>, top: f32) {
     let [x, _] = b.beyond();
     b.fill([-x, top, 640. + x, 424.], C::BLACK);
 }
 
 /// The light that goes to and fro on the chosen line.
-fn shine(b: &mut Board<'_>, [x, y, right, bottom]: [f32; 4], time: f32, color: C) {
+pub(super) fn shine(b: &mut Board<'_>, [x, y, right, bottom]: [f32; 4], time: f32, color: C) {
     let peak = x + (right - x) * (0.5 + 0.5 * (time * 0.0407).sin());
     b.fade([x, y, peak, bottom], true, color);
     b.fade([right, y, peak, bottom], true, color);
@@ -759,18 +759,19 @@ pub(super) fn meeting(mode: Mode, cleared: u32) -> usize {
         _ => 39,
     }
 }
+pub(super) fn title(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Versus => "VS BATTLE",
+        mode => mode.label(),
+    }
+}
 pub fn versus(game: &mut Play, p: &Painter) -> Result<()> {
     let mut b = Board::new(p, &mut game.art, &game.root);
     for (from, to) in [(320., 640.), (320., 0.)] {
         b.fade([from, 376., to, 412.], true, flat(0, 0x10, 0, 0x48));
     }
     b.fill([120., 414., 520., 448.], C::BLACK);
-    let title = match game.mode {
-        Mode::Versus => "VS BATTLE",
-        Mode::VersusTeam => "VS TEAM BATTLE",
-        mode => mode.label(),
-    };
-    b.text(MIDDLE, 0, [320., 37.], 1., C::WHITE, title);
+    b.text(MIDDLE, 0, [320., 37.], 1., C::WHITE, title(game.mode));
     let stage = game.series.cleared + 1;
     let line = match game.mode {
         Mode::Arcade if stage == 8 => "FINAL STAGE".into(),
