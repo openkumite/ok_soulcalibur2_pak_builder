@@ -404,8 +404,8 @@ impl Play {
     }
     fn start_bout(&mut self) -> Result<Fight> {
         self.line_up()?;
-        let weapon = if self.mode == Mode::WeaponMaster { self.campaign.profile.weapon(self.picks[0]) } else { 0 };
-        let mut fight = Fight::equipped(&self.root, self.picks, STAGES[self.stage], [weapon, 0])?;
+        let weapons = if self.mode == Mode::WeaponMaster { self.mission_arms() } else { [0; 2] };
+        let mut fight = Fight::equipped(&self.root, self.picks, STAGES[self.stage], weapons)?;
         fight.training = self.mode == Mode::Practice;
         if !fight.training {
             (fight.call, fight.opening) = (true, rules::CALL);
@@ -762,6 +762,8 @@ impl Play {
                     if confirm && fight.finished > 20 {
                         return self.next_bout();
                     }
+                } else if let Some(lesson) = self.fight.as_mut().and_then(|f| f.mission.as_mut()?.lesson.as_mut()).filter(|l| key == Key::Start && l.talks()) {
+                    lesson.skip();
                 } else if matches!(key, Key::Start | Key::Back) {
                     self.open_pause(side);
                 }

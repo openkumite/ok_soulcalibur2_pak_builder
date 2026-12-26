@@ -3,11 +3,11 @@ use super::{
     data, menu, pause,
     performance::{Cut, Shot, NUMBER},
     voices::{called, Call},
-    Mode, Play, Screen, Series,
+    Mode, Play, Screen,
 };
 use crate::rules::{data::Level, Fight, Impact, CALL, STAGES};
 use anyhow::{Context, Result};
-use kumite_sdk::ui::{pos2, vec2, Align2, Color32 as C, FontId, Painter, Pos2, Rect, Texture, TextureId};
+use kumite_sdk::ui::{pos2, vec2, Color32 as C, Painter, Rect, Texture, TextureId};
 use ok_soulcalibur2_converter::{archive::sections, texture};
 use std::{collections::BTreeMap, path::Path};
 
@@ -76,13 +76,6 @@ impl Art {
         Ok(self.images[&slot].id())
     }
 }
-const GOLD: C = C::from_rgb(255, 216, 134);
-const INK: C = C::from_rgb(13, 17, 31);
-fn text(p: &Painter, center: Pos2, size: f32, msg: &str, color: C) {
-    let font = FontId::proportional(size);
-    p.text(center + vec2(1.5, 1.5), Align2::CENTER_CENTER, msg, font, C::from_black_alpha(color.a()));
-    p.text(center, Align2::CENTER_CENTER, msg, font, color);
-}
 // Printed names in the US battle sheet. Each row is 20 texels tall.
 // Entries are indexed by roster slot, independently of the active weapon style.
 const NAMES: [(usize, usize, usize); 24] = [
@@ -116,7 +109,8 @@ pub(super) fn time(t: u32) -> String {
     format!("{}'{:02}\"{:02}", t / 3600, t / 60 % 60, t % 60 * 100 / 60)
 }
 /// What a match is about, in the upper corners.
-fn corners(b: &Board, fight: &Fight, run: &Series, whole: bool) {
+fn corners(b: &Board, game: &Play, fight: &Fight, whole: bool) {
+    let run = &game.series;
     let [beyond, above] = b.beyond();
     let (out, y) = (beyond.min(128.), 6. - above);
     b.spaced(SMALL, -1, [422. + out, y], if run.mode == Mode::Versus { "VS BATTLE" } else { run.mode.label() });
@@ -125,6 +119,8 @@ fn corners(b: &Board, fight: &Fight, run: &Series, whole: bool) {
         Mode::Survival => format!("BATTLE {}  {}", run.cleared + 1, time(run.elapsed)),
         Mode::Team => format!("STAGE {}  {} VS {}", run.cleared + 1, run.remaining(0), run.remaining(1)),
         Mode::VersusTeam => format!("{} VS {}", run.remaining(0), run.remaining(1)),
+        Mode::WeaponMaster if (game.tick / 60).is_multiple_of(2) => format!("CHAPTER {}", game.campaign.chapter() + 1),
+        Mode::WeaponMaster => format!("STAGE {}", crate::rules::master::number(game.campaign.index)),
         _ => format!("BATTLE {}", fight.round),
     };
     if whole {
@@ -159,7 +155,8 @@ fn battle(b: &mut Board, fight: &Fight, art: &[Shown]) {
         let (a, row, b) = NAMES[actor.slot];
         let y = (20 * row) as f32;
         image(11, [a as f32, y, b as f32, y + 20.], side(outside - 15. - (b - a) as f32, outside - 15., 51., 71.), false);
-        for j in 0..fight.target_wins {
+        // (a mission has the fighters' portraits there)
+        for j in 0..if fight.mission.is_some() { 0 } else { fight.target_wins } {
             let x = 56. + 22. * j as f32;
             image(4, [0., 0., 27., 20.], side(x - 13., x + 14., 49., 69.), right);
             if j < fight.wins[id] {
@@ -216,7 +213,7 @@ pub(super) fn blinks(tick: usize) -> bool {
 fn scene(game: &Play, b: &Board, fight: &Fight, cut: Cut) {
     let [_, above] = b.beyond();
     let age = cut.tick as f32;
-    corners(b, fight, &game.series, false);
+    corners(b, game, fight, false);
     let line = super::voices::Bank::subtitle(&game.voices, cut, fight).filter(|_| game.settings.subtitle);
     if let Some(line) = line {
         let band = board::flat(0x19, 0x19, 0x33, 0x46);
@@ -224,6 +221,11 @@ fn scene(game: &Play, b: &Board, fight: &Fight, cut: Cut) {
         b.fill([80., 355., 560., 380.], band);
         b.dim([640., 355., 560., 380.], band);
         b.text(SMALL, 0, [320., 357.], 1., tone(0x80, 0x80, 0x93, 0x80), line);
+    }
+    if let Shot::Entrance(side) = cut.shot
+        && game.mode == Mode::WeaponMaster
+    {
+        super::atlas::entrance(b, game, side);
     }
     let y = if line.is_some() { 300. } else { 340. };
     match cut.shot {
@@ -331,12 +333,6 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
     if touch && game.fight.is_some() && game.cut.is_none() {
         screen.min.y += 28_f32.min(screen.height() * 0.08);
     }
-    let w = screen.width().min(screen.height() * 1.9);
-    let s = (w / 1280.).min(screen.height() / 720.);
-    let center = screen.center();
-    let at = |x: f32, y: f32| center + vec2(x - 640., y - 360.) * s;
-    let label = |x, y, sz, m: &str, col| text(p, at(x, y), sz * s, m, col);
-    let uv = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
     let mut art = std::mem::take(&mut game.art);
     let shown = (|| {
         let Some(fight) = &game.fight else { return Ok(false) };
@@ -346,7 +342,7 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
             let [beyond, above] = b.beyond();
             b.fill([-beyond - 1., -above - 1., 641. + beyond, 28.], C::BLACK);
             b.fill([-beyond - 1., 419., 641. + beyond, 449. + above], C::BLACK);
-            corners(&b, fight, &game.series, false);
+            corners(&b, game, fight, false);
             b.spaced(MIDDLE, 0, [480., 80.], "REPLAY");
             if blinks(game.tick) {
                 b.spaced(SMALL, 0, [320., 421.], "PRESS START TO SKIP");
@@ -367,12 +363,13 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
             } else {
                 battle(&mut b, fight, &gauges);
                 if !game.paused() && !fight.training {
-                    corners(&b, fight, &game.series, true);
+                    corners(&b, game, fight, true);
                 }
                 if game.pause.is_none() && fight.training {
                     b.spaced(SMALL, -1, [443. + b.beyond()[0].clamp(0., 128.), 6.], "PRACTICE");
                 }
                 if game.pause.is_none() && !fight.training {
+                    super::atlas::struggle(&mut b, game, fight)?;
                     calls(&b, fight);
                 }
                 if game.versus.is_some() && fight.match_over() && fight.finished > 55 && blinks(game.tick) {
@@ -389,41 +386,17 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
         anyhow::Ok(true)
     })();
     game.art = art;
-    shown?;
-    if let Some(fight) = &game.fight {
-        if let Some(m) = fight.mission.as_ref().filter(|_| game.pause.is_none() && game.cut.is_none() && game.replay.current().is_none()) {
-            let hint = if m.id == 0 {
-                format!("TRAINING      {}", ["A", "B", "K", "G", "A+G", "B+G", "CLEAR"][m.exercise.min(6)])
-            } else if m.wall_goal() || m.air_goal() {
-                format!("{} COMBO HITS    {}", if m.wall_goal() { "WALL" } else { "AIR" }, m.goal_hits)
-            } else if m.id % 58 == 3 {
-                format!("{} / 20 HITS", m.hits)
-            } else if m.id == 91 {
-                "STAY ON YOUR FEET".into()
-            } else if m.id % 58 == 10 {
-                format!("BOMB    P{}", m.bomb + 1)
-            } else {
-                format!("BATTLE  {} / {}", game.campaign.wave + 1, game.campaign.encounter().battles.len())
-            };
-            label(640., 131., 22., &hint, GOLD);
-        }
-        return Ok(());
-    }
-    {
-        p.rect_filled(screen, 0., INK);
+    if !shown? {
+        p.rect_filled(screen, 0., C::BLACK);
         if game.screen == Screen::Title {
-            p.rect_filled(screen, 0., C::BLACK);
             let image = game.art.image(&game.root, 12)?;
             let b = Board::new(p, &mut game.art, &game.root);
-            p.image(image, b.rect([0., 0., 640., 448.]), uv, C::WHITE);
+            p.image(image, b.rect([0., 0., 640., 448.]), Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), C::WHITE);
             b.namco();
             if blinks(game.tick) {
                 b.spaced(SMALL, 0, [320., 280.], "PRESS START");
             }
-            return Ok(());
         }
-        let image = game.art.image(&game.root, 20)?;
-        p.image(image, screen, uv, C::WHITE);
     }
     Ok(())
 }

@@ -101,6 +101,8 @@ enum Step {
     Letter(u8),
     Move(f32, f32),
 }
+/// `\u{1a}` to `\u{1d}`: the fighting buttons G, A, B and K of the middle face.
+const BUTTONS: [u8; 4] = [5, 6, 7, 8];
 fn steps(text: &str) -> Vec<Step> {
     let b = text.as_bytes();
     let (mut out, mut i) = (Vec::new(), 0);
@@ -124,6 +126,7 @@ fn steps(text: &str) -> Vec<Step> {
                     5 => &[0xb5],
                     6 => &[0x93],
                     7 => &[0x92],
+                    0x1a..=0x1d => &BUTTONS[b[i] as usize - 0x1a..][..1],
                     4 => &[0x90, 0x91][..],
                     _ => &b[i..=i],
                 }
@@ -180,6 +183,12 @@ impl<'a> Board<'a> {
     pub fn tile(&mut self, index: usize, r: [f32; 4], tint: C) -> Result<()> {
         let (id, size) = self.art.picture(self.root, 5, 2, index)?;
         self.p.image(id, self.rect(r), part(size, [0., 0., 64., 64.]), tint);
+        Ok(())
+    }
+    /// The small portrait of a mission's fight, whose crop is fitted to a film of it.
+    pub fn face(&mut self, index: usize, r: [f32; 4], mirror: bool) -> Result<()> {
+        let (id, size) = self.art.picture(self.root, 5, 2, index)?;
+        self.p.image(id, self.rect(r), part(size, if mirror { [59., 5., 5., 59.] } else { [5., 5., 59., 59.] }), C::WHITE);
         Ok(())
     }
     /// From nothing at the left (`across`) or the top to the color at the other end; backwards with the sides swapped.
@@ -393,6 +402,23 @@ impl<'a> Board<'a> {
             self.text(SMALL, -1, [x, y + step * i as f32], 1., color, line);
         }
     }
+    /// Centred lines of the small letters with the buttons as signs (`$m`…`$s`).
+    pub fn taught(&self, y: f32, color: C, text: &str) {
+        for (i, line) in text.lines().enumerate() {
+            let parts: Vec<_> = line
+                .split('$')
+                .map(|p| match p.strip_prefix('m') {
+                    Some(keys) => (MIDDLE, keys.chars().map(|k| char::from(k as u8 + 0x15)).collect()),
+                    None => (SMALL, p.strip_prefix('s').unwrap_or(p).to_owned()),
+                })
+                .collect();
+            let mut x = 320. - parts.iter().map(|(face, p)| self.width(*face, 1., p)).sum::<f32>() * 0.5;
+            for (face, p) in &parts {
+                self.text(*face, -1, [x, y + 20. * i as f32 - if *face == MIDDLE { 3. } else { 0. }], 1., color, p);
+                x += self.width(*face, 1., p);
+            }
+        }
+    }
     /// Lines of the small letters whose colours change within: `#1` yellow, `#2` orange, `#0` back to `color`.
     pub fn coded(&self, [x, y]: [f32; 2], step: f32, color: C, text: &str) {
         let mut ink = color;
@@ -454,6 +480,7 @@ fn plain(text: &str) -> String {
             Step::Letter(0x94) => Some('‹'),
             Step::Letter(0x90) => Some('∞'),
             Step::Letter(0x91) => None,
+            Step::Letter(b @ 5..=8) => Some(['G', 'A', 'B', 'K'][*b as usize - 5]),
             Step::Letter(0xb5) => Some('♪'),
             Step::Letter(2) => Some('Ⅱ'),
             Step::Letter(b) => Some(char::from(*b)),

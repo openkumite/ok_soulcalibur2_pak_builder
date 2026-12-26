@@ -7,9 +7,11 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 mod atlas;
+mod lesson;
 mod shop;
 mod tables;
-pub use atlas::{road, Atlas};
+pub use atlas::{road, Atlas, Role};
+pub use lesson::Lesson;
 pub use shop::{offer, stock, HEROES};
 pub use tables::{Battle, Dungeon, Encounter, Mission, CELLS, HEIGHT};
 
@@ -59,6 +61,8 @@ pub struct Book {
     pub map: Vec<String>,
     pub labels: Vec<String>,
     pub objectives: Vec<String>,
+    /// What the first lesson's teacher says, from `lesson::FIRST` on.
+    pub lesson: Vec<String>,
     /// The pages of each chapter's scenario, and what is told of each mission.
     pub story: Vec<Vec<String>>,
     pub tales: Vec<String>,
@@ -81,6 +85,7 @@ impl Book {
         let text = sections(&text);
         let said = strings(text.get(2).context("missing weapon text")?, 532)?;
         let lines = strings(text.get(7).context("missing mission text")?, 215)?;
+        let lesson = lines[lesson::FIRST..=lesson::LAST].to_vec();
         let objectives = lines[97..97 + COUNT].to_vec();
         let names = strings(&data::record(root, 2, 399)?, 537)?;
         let index = data::record(root, 2, 242)?;
@@ -97,7 +102,7 @@ impl Book {
         }
         let missions = tables::read(&sections(&data::record(root, 2, 5)?))?;
         let atlas = Atlas::read(kumite_fs::read(&root.join("tables.bin")).ok().as_deref());
-        Ok(Self { titles, map, labels, objectives, story, tales, weapons, about, atlas, missions })
+        Ok(Self { titles, map, labels, objectives, lesson, story, tales, weapons, about, atlas, missions })
     }
 }
 
@@ -245,7 +250,8 @@ pub struct Challenge {
     pub id: usize,
     pub hits: u8,
     pub bomb: usize,
-    pub exercise: usize,
+    /// The first mission.
+    pub lesson: Option<Lesson>,
     pub impacts: u8,
     numb: u8,
     down: [bool; 2],
@@ -264,7 +270,7 @@ impl Challenge {
         for (actor, life) in f.actors.iter_mut().zip(hp) {
             actor.life = life.max(1);
         }
-        f.mission = Some(Self { id, limit: limit.max(1), max_life: hp.map(|v| v.max(LIFE)), ..Self::default() });
+        f.mission = Some(Self { id, lesson: (id == 0).then(Lesson::default), limit: limit.max(1), max_life: hp.map(|v| v.max(LIFE)), ..Self::default() });
     }
     pub fn hide_body(&self) -> bool {
         matches!(self.id % PLACES, 32 | 34)
@@ -280,8 +286,8 @@ impl Challenge {
         self.airborne = f.actors[1].airborne();
         self.window = self.window.saturating_sub(1);
         let m = self.id % PLACES;
-        if self.id == 0 {
-            pads[1] = Pad::default();
+        if let Some(lesson) = &mut self.lesson {
+            pads[1] = lesson.before(f, pads[0]);
         }
         if self.numb != 0 {
             self.numb -= 1;
@@ -324,17 +330,14 @@ impl Challenge {
     pub(super) fn after(&mut self, f: &mut Fight) {
         let m = self.id % PLACES;
         let extra = self.id >= PLACES;
-        if self.id == 0 {
-            const KEYS: [u8; 6] = [1, 2, 4, 8, 9, 10];
-            if KEYS.get(self.exercise) == Some(&f.actors[0].input.buttons()) {
-                self.exercise += 1;
-            }
-            if self.exercise < KEYS.len() && (f.time >= self.limit || f.ring_out[1]) {
+        if let Some(lesson) = &mut self.lesson {
+            lesson.after(f);
+            if !lesson.passed() && (f.time >= self.limit || f.ring_out[1]) {
                 f.actors[0].life = 0;
                 f.actors[1].life = LIFE;
                 return;
             }
-            f.actors[1].life = if self.exercise >= KEYS.len() { 0 } else { LIFE };
+            f.actors[1].life = if lesson.passed() { 0 } else { LIFE };
             if !f.ring_out[0] {
                 f.actors[0].life = LIFE;
             }
@@ -508,6 +511,13 @@ mod tests {
         for (i, place) in places.iter().enumerate() {
             assert!(place.next.iter().flatten().all(|&to| places[to].next.contains(&Some(i))), "{i}");
         }
+        // the lesson's teacher, and a lizardman of the third outfit
+        let first = missions[0].encounter.battles[0];
+        let edgar = first.role(&book.atlas.cast).unwrap();
+        assert_eq!((edgar.name.as_str(), edgar.title.as_str(), edgar.outfit, first.opponent(5, 0, &book.atlas.cast)), ("EDGAR", "Samurai of the Fire", 1, 0));
+        assert_eq!((book.atlas.cast[83].id, book.atlas.cast[83].outfit), (30, 2));
+        assert!(missions.iter().flat_map(|m| &m.encounter.battles).all(|b| b.weapon < 12 && b.weapon != 1));
+        assert!(book.lesson[0].starts_with("Press") && book.lesson[23].starts_with("Hmmm"));
         assert!(book.story.iter().all(|pages| (2..=5).contains(&pages.len())) && book.tales.iter().all(|t| t.starts_with("Difficulty")));
         assert_eq!(missions.iter().filter(|m| m.weapon_prize.is_some()).count(), 13);
         let mut profile = Progress::default();
@@ -523,11 +533,11 @@ mod tests {
         assert_eq!(profile.gold, 0);
         let first = &missions[1].encounter;
         assert_eq!((first.gold, first.xp), (900, 380));
-        assert_eq!(first.battles.iter().map(|b| b.opponent(0, 0)).collect::<Vec<_>>(), [7, 8, 3]);
+        assert_eq!(first.battles.iter().map(|b| b.opponent(0, 0, &book.atlas.cast)).collect::<Vec<_>>(), [7, 8, 3]);
         assert_eq!(missions[3].encounter.battles[0].seconds, 20);
         assert_eq!(missions[11].encounter.battles[0].hp[0], LIFE / 2);
         assert_eq!(missions[PLACES + 2].encounter.battles.len(), 4);
-        assert_eq!(missions[PLACES + 2].encounter.battles[3].opponent(0, 0), 23);
+        assert_eq!(missions[PLACES + 2].encounter.battles[3].opponent(0, 0, &book.atlas.cast), 23);
         assert!(missions[12].encounter.battles[1].add_time);
         let mut rooms = 0;
         let mut boards = 0;
@@ -589,19 +599,44 @@ mod tests {
     }
     #[test]
     #[ignore = "requires the private US export"]
-    fn tutorial_requires_the_sequence_and_cannot_be_won_on_time() -> Result<()> {
+    fn lesson_takes_every_exercise_and_cannot_be_won_on_time() -> Result<()> {
         let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
-        let mut fight = Fight::on_stage(&root, [0, 2], 20)?;
+        let mut fight = Fight::on_stage(&root, [13, 0], 20)?;
         Challenge::start(&mut fight, 0);
         let mut timeout = fight.clone();
         timeout.time = LIMIT - 1;
-        timeout.step(Default::default());
-        assert_eq!(timeout.result, Some(1));
-        for buttons in [1, 2, 4, 8, 9, 10] {
-            fight.step([Pad { buttons, ..Default::default() }, Pad::default()]);
-            fight.step(Default::default());
+        for _ in 0..lesson::TALK + 2 {
+            timeout.step(Default::default());
         }
-        assert_eq!(fight.result, Some(0));
+        assert_eq!(timeout.result, Some(1));
+        // a player who does as told, by the exercise that runs
+        let mut reached = 0;
+        for tick in 0..9000 {
+            let lesson = fight.mission.as_ref().unwrap().lesson.unwrap();
+            reached = reached.max(lesson.exercise());
+            let gap = fight.actors[0].position.distance(fight.actors[1].position);
+            let forward = fight.facing_sign() > 0.;
+            let toward = Pad { right: forward, left: !forward, ..Default::default() };
+            let near = |reach: f32, buttons: u8| if gap > reach { toward } else { Pad { buttons: if tick % 45 < 3 { buttons } else { 0 }, ..Default::default() } };
+            let pad = match lesson.exercise() {
+                0 | 6 => near(1.8, 1),
+                1 => near(1.8, 2),
+                2 => near(1.2, 4),
+                3 => Pad { buttons: 8, ..Default::default() },
+                4 => Pad { up: true, ..Default::default() },
+                5 => near(0.9, 9),
+                7 => match fight.actors[1].action {
+                    super::super::Action::Strike(id) if fight.actors[1].frame + 5 == fight.actors[1].style.strikes[id].start => Pad { buttons: 8, ..toward },
+                    _ => Pad::default(),
+                },
+                _ => Pad { buttons: 7, ..Default::default() },
+            };
+            fight.step([pad, Pad::default()]);
+            if fight.result.is_some() {
+                break;
+            }
+        }
+        assert_eq!((fight.result, reached), (Some(0), 8), "at {} s", fight.time / 60);
         Ok(())
     }
     #[test]

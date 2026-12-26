@@ -387,7 +387,7 @@ impl Play {
     pub(super) fn mission_opponent(&mut self) {
         let c = &self.campaign;
         let battle = c.encounter().battles[c.wave];
-        let mut foe = battle.opponent(self.picks[0], c.index * 7 + c.wave * 5 + c.run.as_ref().map_or(0, |r| r.cursor));
+        let mut foe = battle.opponent(self.picks[0], c.index * 7 + c.wave * 5 + c.run.as_ref().map_or(0, |r| r.cursor), &c.book.atlas.cast);
         // These locations constrain a random slot to an unlock opponent.
         if c.index == 6 {
             foe = 18;
@@ -397,8 +397,18 @@ impl Play {
         }
         let stage = c.encounter().stage;
         self.stage = STAGES.iter().position(|&s| s == stage).unwrap_or_default();
+        let outfit = battle.role(&c.book.atlas.cast).map(|r| usize::from(r.outfit));
         self.series = Series::default();
         self.pick(1, foe);
+        if let Some(outfit) = outfit {
+            self.outfits[1] = outfit.min(crate::costume_count(&self.root, foe) - 1);
+        }
+    }
+    /// The weapons both bear.
+    pub(super) fn mission_arms(&self) -> [usize; 2] {
+        let c = &self.campaign;
+        let foe = c.encounter().battles.get(c.wave).map_or(0, |b| b.weapon);
+        [c.profile.weapon(self.picks[0]), if foe < c.book.weapons[self.picks[1]].len() { foe } else { 0 }]
     }
     pub(super) fn mission_result(&mut self, won: bool, life: i32, remaining: usize) -> bool {
         let c = &mut self.campaign;

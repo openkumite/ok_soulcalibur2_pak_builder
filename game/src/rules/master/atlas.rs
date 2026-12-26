@@ -6,6 +6,10 @@ const WAYS: usize = 4;
 const STAGES: usize = 0x449ad8;
 const CHAPTERS: usize = 0x44a8d8;
 const RANKS: usize = 0x44acb0;
+const NAMES: usize = 0x44ae50;
+const TITLES: usize = 0x44aff0;
+const CAST: usize = 0x44b190;
+const ROLES: usize = 103;
 /// The experience each level takes; the program writes the list as it starts, so no pak holds it.
 const LEVELS: [u32; 98] = [
     0, 1500, 2500, 3500, 4500, 6000, 8000, 10000, 12000, 14000, 16000, 19000, 21000, 23000, 25000, 27000, 29000, 32000, 34000, 36000, 38000, 41000, 44000, 47000, 50000, 53000, 56000, 59000, 62000,
@@ -33,7 +37,16 @@ pub struct Region {
     pub next: [Option<usize>; WAYS],
     pub window: [f32; 2],
 }
+/// Who a named opponent is: the original's fighter, their outfit, name and title.
+#[derive(Clone, Default)]
+pub struct Role {
+    pub id: u8,
+    pub outfit: u8,
+    pub name: String,
+    pub title: String,
+}
 pub struct Atlas {
+    pub cast: Vec<Role>,
     pub places: Vec<Place>,
     pub regions: Vec<Region>,
     pub ranks: Vec<String>,
@@ -67,11 +80,20 @@ impl Atlas {
                 window: [f32::from(half(at + 20)?), f32::from(half(at + 22)?)],
             })
         };
-        let rank = |i: usize| {
-            let text = tables.get(word(RANKS + 4 * i)?.checked_sub(TABLES.start)?..)?;
-            Some(std::str::from_utf8(&text[..text.iter().position(|&b| b == 0)?]).ok()?.to_owned())
+        let text = |at: usize| {
+            let text = tables.get(word(at)?.checked_sub(TABLES.start)?..)?;
+            Some(std::str::from_utf8(&text[..text.iter().position(|&b| b == 0)?]).ok()?.trim().to_owned())
         };
-        Some(Self { places: (0..PLACES).map(place).collect::<Option<_>>()?, regions: (0..START.len()).map(region).collect::<Option<_>>()?, ranks: (0..LEVELS.len()).map(rank).collect::<Option<_>>()? })
+        let role = |i: usize| {
+            let who = bytes(CAST + 2 * i, 2)?;
+            Some(Role { id: who[0], outfit: who[1], name: text(NAMES + 4 * i)?, title: text(TITLES + 4 * i)? })
+        };
+        Some(Self {
+            cast: (0..ROLES).map(role).collect::<Option<_>>()?,
+            places: (0..PLACES).map(place).collect::<Option<_>>()?,
+            regions: (0..START.len()).map(region).collect::<Option<_>>()?,
+            ranks: (0..LEVELS.len()).map(|i| text(RANKS + 4 * i)).collect::<Option<_>>()?,
+        })
     }
     /// Everything in a row, one after the other.
     fn rows() -> Self {
@@ -81,7 +103,7 @@ impl Atlas {
             let at = [71. + 70. * (i % 8) as f32, 230. + 76. * (i / 8) as f32];
             Region { at, next: beside(i, START.len()), window: [(at[0] - 84.).clamp(8., 460.), 84.] }
         };
-        Self { places: (0..PLACES).map(place).collect(), regions: (0..START.len()).map(region).collect(), ranks: Vec::new() }
+        Self { places: (0..PLACES).map(place).collect(), regions: (0..START.len()).map(region).collect(), ranks: Vec::new(), cast: Vec::new() }
     }
     pub fn rank(&self, level: u32) -> &str {
         self.ranks.get(level as usize - 1).map_or("", String::as_str)
