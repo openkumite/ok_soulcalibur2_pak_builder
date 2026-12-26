@@ -453,8 +453,9 @@ impl Scene {
             let ground = body.ground;
             let (turn, pitch) = cut.angles(fight, eased);
             let (eye, target, distance) = body.camera(turn, pitch, eased, r.aspect, matches!(cut.shot, Shot::Entrance(_)));
+            let eye = fight.before_wall(target, eye);
             let mut cam = Camera::new(eye.to_array(), target.to_array(), 0.63);
-            cam.clip = [(distance - 2.15).max(0.1), 10000.];
+            cam.clip = [(distance.min(eye.distance(target)) - 2.15).max(0.1), 10000.];
             let slope = self.arena.light.slope();
             cam.shadow = Some(Shadow { toward: [slope.x, 1., slope.y], floor: ground.y, alpha: 0.54, around: [ground, body.head].map(|p| p.to_array()) });
             cam
@@ -514,15 +515,23 @@ impl Scene {
         let distance = distance.max(half_height / (0.5_f32 * fov).tan() + 0.42);
         // From afar while a round is called.
         let far = (fight.opening as f32 / 60. - 1.).max(0.);
-        let distance = distance * (1. + 1.4 * far * far);
+        let back = 1. + 1.4 * far * far;
+        let (distance, elevation) = (distance * back, elevation * back);
         let angle = replay.map_or(0., |t| (t - 0.5) * 0.76);
         let side = Quat::from_rotation_y(0.48 * arc + angle) * side;
         let eye = target + side * distance + Vec3::Y * (elevation + arc * 0.85);
+        let eye = if replay.is_some() { fight.before_wall(target, eye) } else { eye };
+        let distance = distance.min(eye.distance(target));
         let mut cam = Camera::new(eye.to_array(), target.to_array(), fov);
         // Allow space in front of both fighters, including a long weapon
         // and the near end of the action when the replay camera turns.
         let depth = side.dot(b - a).abs() * 0.5;
-        cam.clip = [(distance - depth - 2.25).max(0.1), 10000.];
+        // (but not the floor at the lower edge, unless a wall is there)
+        let height = eye.y - a.y.min(b.y);
+        let floor = height / ((eye.y - target.y).atan2(distance) + fov * 0.5).sin() * (fov * 0.5).cos();
+        let open = fight.before_wall(target, eye).distance(eye) < 0.01;
+        let near = distance - depth - 2.25;
+        cam.clip = [if open { near.min(floor * 0.95) } else { near }.max(0.1), 10000.];
         self.arena.lighting(&mut cam, fight.time + fight.finished);
         let slope = self.arena.light.slope();
         let [ga, gb] = [a, b].map(|p| light::surface(&self.arena.stage.floor, p).map_or(p.y, |(y, _)| y));
