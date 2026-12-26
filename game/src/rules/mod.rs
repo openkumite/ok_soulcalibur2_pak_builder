@@ -528,6 +528,9 @@ pub struct Fight {
     pub last_damage: i32,
     pub last_percent: u8,
     pub combo_damage: i32,
+    /// Practice: the opponent never guards; a hit that starts a combo counts as a counter.
+    pub open: bool,
+    pub counter: bool,
     pub finished: usize,
     /// Each round is called, and the ticks left of it.
     pub call: bool,
@@ -573,6 +576,8 @@ impl Fight {
             last_damage: 0,
             last_percent: 100,
             combo_damage: 0,
+            open: false,
+            counter: false,
             finished: 0,
             call: false,
             opening: 0,
@@ -813,6 +818,8 @@ impl Fight {
                     continue;
                 }
                 let Some((guard, deflected)) = defense(defender.action, defender.frame, hit.level) else { continue };
+                let drilled = self.training && i == 0;
+                let guard = guard && !(drilled && self.open);
                 // At the first active frame a falling target may already
                 // have passed the weapon. The preceding windup cannot hit.
                 // Continue to sweep between consecutive active samples.
@@ -821,7 +828,7 @@ impl Fight {
                 let Some(point) = collision::contact(p, defender, hit.mask, prev) else { continue };
                 contacts[i] = Some((
                     hit.blow,
-                    defender.counterable(),
+                    defender.counterable() || drilled && self.counter && defender.action != Action::Hurt && !defender.downed(),
                     Impact {
                         contact: Some(point),
                         pose: defender.pose(),

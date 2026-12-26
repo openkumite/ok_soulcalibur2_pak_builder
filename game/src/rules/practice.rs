@@ -1,6 +1,17 @@
-//! List the commands that this style can actually enter. Frame numbers
-//! use the simulation clock, independent of the display refresh rate.
-use super::{commands::Motion, data::Style, Pad};
+//! The command list of the disc, and what only Practice does to a fight.
+use super::{Action, Pad};
+impl super::Fight {
+    /// Practice's opponent lies down, once it is free to: face up or face down.
+    pub fn lie(&mut self, face_down: bool) {
+        let dummy = &mut self.actors[1];
+        if dummy.action.free() {
+            dummy.start_prone(usize::from(face_down));
+        }
+        if dummy.action == Action::Down {
+            dummy.response.wait = u8::MAX;
+        }
+    }
+}
 impl super::Actor {
     /// Current action and reaction table rows for numeric training traces.
     pub fn motion_rows(&self) -> [Option<usize>; 2] {
@@ -16,15 +27,22 @@ impl super::Actor {
 
 /// One ordered entry in a disc menu. A move can also feature in a
 /// curated category, so the number of entries is not a move count.
+#[derive(Default)]
 pub struct Technique {
     pub name: String,
+    /// As the disc has it: buttons and directions in brackets, `;` a new line, `$r220` how far that goes in.
     pub command: String,
+    /// What it hits at: `U`, `M`, `L`, `S` (special mid) or `T` (a throw).
+    pub heights: Vec<u8>,
+    /// `P` special movement, `K` a stance, `G` guard break, `I` guard impact, `B` unblockable, `D` attack throw.
+    pub badge: Option<u8>,
     pub inputs: Vec<Pad>,
     start: Start,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 enum Start {
+    #[default]
     Normal,
     Close,
     Right,
@@ -68,17 +86,19 @@ impl Technique {
     }
 }
 
-pub const CATEGORIES: [&str; 8] = ["A", "B", "K", "Throws", "Misc.", "Signature", "Quick", "Power"];
-pub type Guide = [Vec<Technique>; CATEGORIES.len()];
+/// By category: A, B, K, throws, miscellaneous, signature, quick and powerful.
+pub type Guide = [Vec<Technique>; 8];
 
 fn half(bytes: &[u8], i: usize) -> Option<usize> {
     Some(u16::from_le_bytes(bytes.get(i * 2..i * 2 + 2)?.try_into().ok()?) as usize)
 }
 
-fn label(text: &[u8], offset: usize) -> Option<String> {
-    let tail = text.get(offset..)?;
-    let end = tail.iter().take(256).position(|&b| b == 0)?;
-    let s = std::str::from_utf8(&tail[..end]).ok()?;
+fn text(pool: &[u8], offset: usize) -> Option<&[u8]> {
+    let tail = pool.get(offset..)?;
+    Some(&tail[..tail.iter().take(256).position(|&b| b == 0)?])
+}
+fn label(pool: &[u8], offset: usize) -> Option<String> {
+    let s = std::str::from_utf8(text(pool, offset)?).ok()?;
     let s = s.replace("$r220", " ").replace("$r120", " ").replace(';', " ");
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     (!s.is_empty()).then_some(s)
@@ -90,7 +110,10 @@ pub(super) fn guide(bytes: &[u8]) -> Option<Guide> {
     let programs = super::cpu::Programs::read(&sections1).ok()?;
     let strings = sections(sections1.get(5)?);
     let menus = sections(sections1.get(6)?);
+    let (marks, heights, badges) = (strings.get(1)?, strings.get(2)?, strings.get(3)?);
     let (positions, pool, commands, names) = (strings.get(6)?, strings.get(7)?, strings.get(8)?, strings.get(9)?);
+    // (the list's first place stands for none)
+    let mark = |at: usize| if at == 0 { Some(&[][..]) } else { text(marks, at) };
     let mut guide = Guide::default();
     for (category, entries) in guide.iter_mut().enumerate() {
         let menu = menus.get(category)?;
@@ -107,7 +130,9 @@ pub(super) fn guide(bytes: &[u8]) -> Option<Guide> {
                 continue;
             }
             let name = label(pool, name)?;
-            let command = label(pool, half(commands, id)?)?;
+            let command = std::str::from_utf8(text(pool, half(commands, id)?)?).ok()?.trim().to_owned();
+            let heights = mark(half(heights, id)?)?.to_vec();
+            let badge = mark(half(badges, id)?)?.first().copied();
             // The optional prefix already supplies the approach or stance.
             // Don't add the CPU's synthetic crouch / run a second time.
             let mut inputs = (|| {
@@ -137,71 +162,12 @@ pub(super) fn guide(bytes: &[u8]) -> Option<Guide> {
             {
                 inputs.drain(..first);
             }
-            entries.push(Technique { name, command, inputs, start });
+            entries.push(Technique { name, command, heights, badge, inputs, start });
         }
     }
     Some(guide)
 }
 
-pub struct Entry {
-    pub input: String,
-    pub first: usize,
-    pub last: usize,
-    pub duration: usize,
-    pub damage: i32,
-    pub row: usize,
-}
-fn notation(direction: u8, buttons: u8) -> String {
-    let mut keys = match direction {
-        1 => "DB",
-        2 => "D",
-        3 => "DF",
-        4 => "BCK",
-        6 => "F",
-        7 => "UB",
-        8 => "U",
-        9 => "UF",
-        _ => "",
-    }
-    .to_owned();
-    for (bit, name) in [(1, "A"), (2, "B"), (4, "K"), (8, "G")] {
-        if buttons & bit != 0 {
-            if !keys.is_empty() {
-                keys.push('+');
-            }
-            keys.push_str(name);
-        }
-    }
-    keys
-}
-pub fn pad_label(p: Pad, facing: f32) -> String {
-    let right = i8::from(p.right) - i8::from(p.left);
-    let forward = if facing < 0. { -right } else { right };
-    let vertical = i8::from(p.up) - i8::from(p.down);
-    notation((5 + forward + 3 * vertical) as u8, p.buttons)
-}
-impl Style {
-    pub fn command_list(&self) -> Vec<Entry> {
-        self.commands
-            .0
-            .iter()
-            .map(|&(key, id)| {
-                let attack = &self.strikes[id];
-                let lead = match key.motion {
-                    Motion::Standing => "",
-                    Motion::Running => "Run ",
-                    Motion::LateJump => "Air ",
-                    Motion::QuarterForward => "D DF ",
-                    Motion::QuarterBack => "D DB ",
-                    Motion::Crouching if key.buttons == 0 => "Crouch DB D ",
-                    Motion::Crouching => "Crouch ",
-                    Motion::Rising => "Rise ",
-                };
-                Entry { input: format!("{lead}{}", notation(key.direction, key.buttons)), first: attack.start, last: attack.end, duration: attack.duration, damage: attack.damage, row: attack.row }
-            })
-            .collect()
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,7 +182,7 @@ mod tests {
     #[test]
     #[ignore = "requires a US disc export in OK_SC2"]
     fn play_disc_commands_through_both_sides() -> anyhow::Result<()> {
-        use super::super::{Action, Fight};
+        use super::super::Fight;
         let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
         let mut count = 0;
         for slot in (0..24).filter(|n| !matches!(n, 18 | 19)) {
@@ -324,12 +290,5 @@ mod tests {
         }
         assert_eq!(count, 2530);
         Ok(())
-    }
-    #[test]
-    fn opposing_inputs_use_the_same_notation() {
-        let input = Pad { buttons: 3, down: true, left: true, ..Default::default() };
-        assert_eq!(pad_label(input, -1.), "DF+A+B");
-        assert_eq!(pad_label(input, 1.), "DB+A+B");
-        assert_eq!(pad_label(Pad::default(), 1.), "");
     }
 }

@@ -1,6 +1,6 @@
 use super::{
     board::{self, tone, Board, Letters, Shout, Shown, Style, MIDDLE, SMALL, TITLE},
-    data, menu,
+    data, menu, pause,
     performance::{Cut, Shot, NUMBER},
     voices::{called, Call},
     Mode, Play, Screen, Series,
@@ -18,6 +18,7 @@ pub struct Art {
     /// By record, section and place in its bank.
     pictures: BTreeMap<(usize, usize, usize), Texture>,
     ramp: Option<Texture>,
+    blot: Option<Texture>,
     /// Some(None): the pack has none.
     letters: Option<Option<Letters>>,
 }
@@ -41,6 +42,14 @@ impl Art {
     /// White, from clear to whole.
     pub fn ramp(&mut self) -> TextureId {
         self.ramp.get_or_insert_with(|| Texture::new([256, 1], true, &(0..=255).flat_map(|a| [255, 255, 255, a]).collect::<Vec<u8>>())).id()
+    }
+    /// White that thins out from its middle.
+    pub fn blot(&mut self) -> TextureId {
+        let texel = |i: usize| {
+            let [x, y] = [i % 64, i / 64].map(|v| (v as f32 - 31.5) / 32.);
+            [255, 255, 255, (255. * (1. - x.hypot(y)).max(0.).powf(1.5)) as u8]
+        };
+        self.blot.get_or_insert_with(|| Texture::new([64; 2], true, &(0..64 * 64).flat_map(texel).collect::<Vec<u8>>())).id()
     }
     fn battle(&mut self, root: &Path) -> Result<&[Texture]> {
         if self.battle.is_none() {
@@ -115,7 +124,7 @@ fn corners(b: &Board, fight: &Fight, run: &Series, whole: bool) {
     b.spaced(SMALL, -1, [422. + out, y], if run.mode == Mode::Versus { "VS BATTLE" } else { run.mode.label() });
     let left = match run.mode {
         Mode::TimeAttack | Mode::Arcade => format!("STAGE {}  {}", run.cleared + 1, time(run.elapsed)),
-        Mode::Survival => format!("{} WINS", run.cleared + u32::from(fight.result == Some(0))),
+        Mode::Survival => format!("BATTLE {}  {}", run.cleared + 1, time(run.elapsed)),
         Mode::Team => format!("STAGE {}  {} VS {}", run.cleared + 1, run.remaining(0), run.remaining(1)),
         Mode::VersusTeam => format!("{} VS {}", run.remaining(0), run.remaining(1)),
         _ => format!("BATTLE {}", fight.round),
@@ -124,7 +133,7 @@ fn corners(b: &Board, fight: &Fight, run: &Series, whole: bool) {
         b.spaced(SMALL, -1, [27. - out, y], &left);
     }
 }
-fn battle(b: &mut Board, fight: &Fight, art: &[Shown], run: &Series) {
+fn battle(b: &mut Board, fight: &Fight, art: &[Shown]) {
     let [beyond, above] = b.beyond();
     // (the frames keep to the window's edges)
     let half = 320. + beyond.min(128.);
@@ -162,10 +171,9 @@ fn battle(b: &mut Board, fight: &Fight, art: &[Shown], run: &Series) {
     }
     image(1, [0., 0., 136., 62.], [-68., 9., 68., 71.], false);
     let left = fight.time_limit().saturating_sub(fight.time).div_ceil(60);
-    let (text, late) = if fight.time_limit() == usize::MAX { ("\u{4}".into(), false) } else { (left.to_string(), left < 10) };
+    let (text, late) = if fight.training || fight.time_limit() == usize::MAX { ("\u{4}".into(), false) } else { (left.to_string(), left < 10) };
     let style = Style { face: TITLE, scale: [0.649; 2], ink: if late { board::RED } else { board::WHITE }, color: C::WHITE, add: !late };
     b.write(0, [320., 22.6 - above], style, &text);
-    corners(b, fight, run, true);
 }
 const FIGHT: Shout = Shout { y: 226., ink: board::SLATE, grow: 3e-4, stretch: 0., drift: 12. };
 const BATTLE: Shout = Shout { y: 150., ink: board::SLATE, grow: 2e-4, stretch: 0., drift: -3. };
@@ -203,7 +211,7 @@ fn calls(b: &Board, fight: &Fight) {
     };
     b.shout(text, RESULT, fight.finished as f32 - 12., 0.);
 }
-fn blinks(tick: usize) -> bool {
+pub(super) fn blinks(tick: usize) -> bool {
     tick % 60 < 40
 }
 /// The scenes around a match.
@@ -275,47 +283,15 @@ fn scene(game: &Play, b: &Board, fight: &Fight, cut: Cut) {
         b.spaced(SMALL, 0, [320., 410.], "PRESS START TO SKIP");
     }
 }
-fn practice(p: &Painter, screen: Rect, fight: &Fight, training: &super::practice::Training, marks: [Option<glam::Vec2>; 2]) {
-    let s = (screen.width() / 640.).min(screen.height() / 448.);
-    let half = (screen.width() * 0.5 / s).min(448.);
-    let at = |x: f32, y: f32| pos2(screen.center().x + x * s, screen.top() + y * s);
-    let left = 43. - half;
-    let panel = Rect::from_min_max(at(left, 24.), at(left + 215., 87.));
-    p.rect_filled(panel, 1., C::from_black_alpha(166));
-    p.rect_stroke(panel, 1., 1.6 * s, C::from_gray(215));
-    let cyan = C::from_rgb(65, 239, 240);
-    let label = |x: f32, y: f32, size: f32, msg: &str, col| {
-        let pos = at(x, y);
-        let font = FontId::proportional(size * s);
-        p.text(pos + vec2(s, s), Align2::LEFT_CENTER, msg, font, C::BLACK);
-        p.text(pos, Align2::LEFT_CENTER, msg, font, col);
-    };
-    label(left + 6., 37., 17., "ATTACK DATA", C::YELLOW);
-    // Practice currently applies the full damage in the attack table.
-    label(left + 6., 56., 16., "DAMAGE :", cyan);
-    label(left + 96., 56., 16., &format!("{}   ({}%)", fight.last_damage, fight.last_percent), C::WHITE);
-    label(left + 6., 74., 16., "TOTAL :", cyan);
-    label(left + 96., 74., 16., &fight.combo_damage.to_string(), C::WHITE);
-    label(half - 193., 14., 18., "P R A C T I C E", C::WHITE);
-    label(half - 292., 37., 17., "FREE STYLE", GOLD);
-    label(half - 292., 58., 17., training.name(), C::WHITE);
-    if training.hits > 1 {
-        label(left + 6., 104., 18., &format!("{} HITS", training.hits), GOLD);
-    }
-    for (i, key) in training.history.iter().enumerate() {
-        label(left + 6., 128. + 19. * i as f32, 15., key, if i == 0 { GOLD } else { C::WHITE });
-    }
-    if let crate::rules::Action::Strike(id) = fight.actors[0].action {
-        let a = &fight.actors[0].style.strikes[id];
-        label(half - 292., 80., 15., &format!("FRAME {} / {}    ACTIVE {}–{}", fight.actors[0].frame, a.duration, a.start, a.end), cyan);
-    }
-
+/// How high the hits of Practice came and what they took.
+fn hits(b: &mut Board, fight: &Fight, marks: [Option<glam::Vec2>; 2]) {
+    let screen = b.p.screen;
     for (hit, point) in fight.impacts.iter().zip(marks) {
         let (Some(hit), Some(point)) = (hit, point) else { continue };
         if hit.guarded {
             continue;
         }
-        let pos = screen.min + vec2(point.x * screen.width(), point.y * screen.height());
+        let [x, y] = b.at(screen.min + vec2(point.x * screen.width(), point.y * screen.height()));
         let alpha = ((Impact::TICKS - hit.age) as f32 / 7.).min(1.);
         let word = match hit.level {
             Level::High => Some(("HIGH", C::from_rgb(131, 38, 224))),
@@ -324,18 +300,16 @@ fn practice(p: &Painter, screen: Rect, fight: &Fight, training: &super::practice
             Level::Unknown => None,
         };
         if let Some((msg, color)) = word {
-            for j in 1..=12 {
-                let d = j as f32;
-                let bounds = Rect::from_center_size(pos, vec2(37. + d * 5., 10. + d * 2.2) * s);
-                p.rect_filled(bounds, 10. * s, color.gamma_multiply(alpha * 0.15));
+            for (w, h, color) in [(56., 32., color), (56., 32., color), (24., 15., C::from_rgb(120, 130, 160))] {
+                b.blot([x - w, y - h, x + w, y + h], color.gamma_multiply(alpha));
             }
-            text(p, pos, 18. * s, msg, C::WHITE.gamma_multiply(alpha));
+            b.slanted([x, y - 9.], 0.42, C::WHITE.gamma_multiply(alpha), msg);
         }
         let sign = if hit.toward_attacker.dot(fight.actors[0].position - fight.actors[1].position) > 0. { 1. } else { -1. };
-        let x = (pos.x + sign * (64. + 2. * hit.age as f32) * s).clamp(screen.left() + 18. * s, screen.right() - 18. * s);
-        let y = pos.y - (27. + hit.age as f32 * 1.8) * s;
-        let col = if hit.age < 16 { C::YELLOW } else { C::WHITE };
-        text(p, pos2(x, y), 25. * s, &hit.damage.to_string(), col.gamma_multiply(alpha));
+        let x = x + sign * (64. + 2. * hit.age as f32);
+        let y = y - 4.;
+        let color = if hit.age < 16 { C::WHITE } else { C::YELLOW };
+        b.text(MIDDLE, 0, [x.clamp(18., 622.), y - 12.], 1., color.gamma_multiply(alpha), &hit.damage.to_string());
     }
 }
 
@@ -384,116 +358,56 @@ pub fn paint(game: &mut Play, p: &Painter) -> Result<()> {
             let edge = if matches!(cut.shot, Shot::Arena | Shot::Entrance(_)) { cut.tick.min(cut.duration(fight).saturating_sub(cut.tick + 1)) } else { cut.tick };
             p.rect_filled(p.screen, 0., C::from_black_alpha(150 - (edge * 150 / 12).min(150) as u8));
         } else {
-            if !fight.training {
-                battle(&mut b, fight, &gauges, &game.series);
-                if !game.paused {
+            let training = &game.training;
+            if let Some(show) = &training.show {
+                b.spaced(SMALL, -1, [443. + b.beyond()[0].clamp(0., 128.), 6.], "PRACTICE");
+                pause::shown(&mut b, &fight.actors[0].style.guide, show.at, show.data);
+            } else if fight.training && training.setup.info == 2 {
+                if game.pause.is_none() {
+                    pause::practice(&mut b, &training.setup, (fight.last_damage, fight.last_percent), training.combo, training.last);
+                }
+            } else {
+                battle(&mut b, fight, &gauges);
+                if !game.paused() && !fight.training {
+                    corners(&b, fight, &game.series, true);
+                }
+                if game.pause.is_none() && fight.training {
+                    b.spaced(SMALL, -1, [443. + b.beyond()[0].clamp(0., 128.), 6.], "PRACTICE");
+                }
+                if game.pause.is_none() && !fight.training {
                     calls(&b, fight);
                 }
                 if game.versus.is_some() && fight.match_over() && fight.finished > 55 && blinks(game.tick) {
                     b.spaced(SMALL, 0, [320., 410.], "PRESS START");
                 }
             }
-            return Ok(false);
+            if fight.training && training.setup.info > 0 && game.pause.is_none() {
+                hits(&mut b, fight, game.scene.as_ref().map(|scene| scene.effects.marks).unwrap_or_default());
+            }
+        }
+        if let Some(pause) = &game.pause {
+            pause::paint(&mut b, game, fight, pause);
         }
         anyhow::Ok(true)
     })();
     game.art = art;
-    if shown? {
-        if game.paused {
-            label(640., 340., 56., "PAUSE", GOLD);
-        }
-        return Ok(());
-    }
+    shown?;
     if let Some(fight) = &game.fight {
-        if fight.training {
-            if !game.paused {
-                practice(p, screen, fight, &game.training, game.scene.as_ref().map(|scene| scene.effects.marks).unwrap_or_default());
-            }
-        } else {
-            if let Some(m) = &fight.mission {
-                let hint = if m.id == 0 {
-                    format!("TRAINING      {}", ["A", "B", "K", "G", "A+G", "B+G", "CLEAR"][m.exercise.min(6)])
-                } else if m.wall_goal() || m.air_goal() {
-                    format!("{} COMBO HITS    {}", if m.wall_goal() { "WALL" } else { "AIR" }, m.goal_hits)
-                } else if m.id % 58 == 3 {
-                    format!("{} / 20 HITS", m.hits)
-                } else if m.id == 91 {
-                    "STAY ON YOUR FEET".into()
-                } else if m.id % 58 == 10 {
-                    format!("BOMB    P{}", m.bomb + 1)
-                } else {
-                    format!("BATTLE  {} / {}", game.campaign.wave + 1, game.campaign.encounter().battles.len())
-                };
-                label(640., 131., 22., &hint, GOLD);
-            }
-        }
-        if game.paused && fight.training {
-            use crate::rules::practice::CATEGORIES;
-            let t = &game.training;
-            let guide = &fight.actors[0].style.guide;
-            let inactive = C::from_rgb(24, 39, 64);
-            p.rect_filled(rect(640., 360., 980., 614.), 8., C::from_rgba_unmultiplied(5, 11, 28, 245));
-            label(420., 99., 31., "COMMAND LIST", GOLD);
-            label(866., 99., 22., &format!("B    Opponent    {}", t.name()), C::WHITE);
-            for (i, name) in CATEGORIES.into_iter().chain(["Frames"]).enumerate() {
-                let x = 224. + i as f32 * 104.;
-                let active = t.tab == i;
-                let enabled = guide.get(i).is_none_or(|rows| !rows.is_empty());
-                p.rect_filled(rect(x, 157., 101., 42.), 3., if active { C::from_rgb(17, 85, 87) } else { inactive });
-                label(
-                    x,
-                    157.,
-                    21.,
-                    name,
-                    if active {
-                        GOLD
-                    } else if enabled {
-                        C::WHITE
-                    } else {
-                        C::GRAY
-                    },
-                );
-            }
-            if let Some(entries) = guide.get(t.tab) {
-                let first = t.cursor / 5 * 5;
-                for (i, entry) in entries.iter().enumerate().skip(first).take(5) {
-                    let y = 226. + (i - first) as f32 * 74.;
-                    let selected = i == t.cursor;
-                    p.rect_filled(rect(640., y, 934., 70.), 4., if selected { C::from_rgb(16, 78, 82) } else { inactive });
-                    label(213., y, 23., &(i + 1).to_string(), if selected { GOLD } else { C::WHITE });
-                    let line = |offset, value: &str, color| {
-                        let size = 23. * s;
-                        let size = size * (840. * s / kumite_sdk::text_width(value, size)).min(1.);
-                        p.text(at(255., y + offset), Align2::LEFT_CENTER, value, FontId::proportional(size), color);
-                    };
-                    line(-15., &entry.name, if selected { GOLD } else { C::WHITE });
-                    line(15., &entry.command, TEAM[0]);
-                }
-                label(406., 578., 20., &format!("Up / Down     {} of {}", t.cursor + 1, entries.len()), GOLD);
-                label(860., 578., 20., "6 forward     2 down     + together     - hold", C::WHITE);
-                if entries.get(t.cursor).is_some_and(|e| !e.inputs.is_empty()) {
-                    label(892., 628., 20., "K    Play inputs", GOLD);
-                }
+        if let Some(m) = fight.mission.as_ref().filter(|_| game.pause.is_none() && game.cut.is_none() && game.replay.current().is_none()) {
+            let hint = if m.id == 0 {
+                format!("TRAINING      {}", ["A", "B", "K", "G", "A+G", "B+G", "CLEAR"][m.exercise.min(6)])
+            } else if m.wall_goal() || m.air_goal() {
+                format!("{} COMBO HITS    {}", if m.wall_goal() { "WALL" } else { "AIR" }, m.goal_hits)
+            } else if m.id % 58 == 3 {
+                format!("{} / 20 HITS", m.hits)
+            } else if m.id == 91 {
+                "STAY ON YOUR FEET".into()
+            } else if m.id % 58 == 10 {
+                format!("BOMB    P{}", m.bomb + 1)
             } else {
-                let rows = super::practice::ROWS;
-                for (x, heading) in [(430., "INPUT"), (650., "ACTIVE"), (807., "LENGTH"), (952., "DAMAGE")] {
-                    label(x, 207., 20., heading, GOLD);
-                }
-                for (i, action) in t.moves.iter().skip(t.cursor * rows).take(rows).enumerate() {
-                    let y = 246. + i as f32 * 36.;
-                    if i % 2 == 0 {
-                        p.rect_filled(rect(640., y, 784., 34.), 0., inactive);
-                    }
-                    label(430., y, 20., &action.input, C::WHITE);
-                    label(650., y, 20., &format!("{}–{}", action.first, action.last), C::WHITE);
-                    label(807., y, 20., &action.duration.to_string(), C::WHITE);
-                    label(952., y, 20., &action.damage.to_string(), C::WHITE);
-                }
-                label(640., 578., 20., &format!("Up / Down     Page {} / {}", t.cursor + 1, t.moves.len().div_ceil(rows)), GOLD);
-            }
-            label(496., 628., 20., "Left / Right    Category       A    Reset       Start    Resume", C::WHITE);
-        } else if game.paused {
-            label(640., 340., 56., "PAUSE", GOLD)
+                format!("BATTLE  {} / {}", game.campaign.wave + 1, game.campaign.encounter().battles.len())
+            };
+            label(640., 131., 22., &hint, GOLD);
         }
         return Ok(());
     }

@@ -189,6 +189,12 @@ impl<'a> Board<'a> {
         let [a, b, c, d] = [area.left_top(), area.right_top(), area.right_bottom(), area.left_bottom()];
         self.p.quad(id, if across { [a, b, c, d] } else { [a, d, c, b] }, uv, color);
     }
+    /// `fade` across, as light.
+    pub fn glow(&mut self, [x, y, right, bottom]: [f32; 4], color: C) {
+        let id = self.art.ramp();
+        let (from, to) = if x < right { (0.01, 0.99) } else { (0.99, 0.01) };
+        self.p.light(id, self.rect([x.min(right), y, x.max(right), bottom]), Rect::from_min_max(pos2(from, 0.), pos2(to, 1.)), color);
+    }
     /// `color` coming from nothing at the left to whole at the right; backwards with the sides swapped.
     pub fn dim(&self, [x, y, right, bottom]: [f32; 4], color: C) {
         for i in 0..16 {
@@ -205,7 +211,7 @@ impl<'a> Board<'a> {
         self.fill(inner, C::BLACK);
         self.fade(inner, false, flat(0, 0x13, 0x59, 0x80));
     }
-    fn width(&self, face: usize, scale: f32, text: &str) -> f32 {
+    pub fn width(&self, face: usize, scale: f32, text: &str) -> f32 {
         let Some(l) = self.art.letters() else {
             // (the font's size makes its capitals as high as the original's)
             return kumite_sdk::text_width(&plain(text), size(face, scale) * self.scale[1]) / self.scale[0];
@@ -268,6 +274,44 @@ impl<'a> Board<'a> {
             }
         }
     }
+    /// Letters of the middle face by their numbers there, each in a cell of its own and three quarters as big with
+    /// `true`; `fallback` without them. How wide they are.
+    pub fn cells(&self, [x, y]: [f32; 2], letters: &[(u8, bool)], fallback: &str) -> f32 {
+        let Some((l, sheet)) = self.art.letters().and_then(|l| Some((l, l.ink(WHITE)?))) else {
+            self.text(MIDDLE, -1, [x, y], 1., C::WHITE, fallback);
+            return self.width(MIDDLE, 1., fallback);
+        };
+        let Face { cell, glyphs } = &l.faces[MIDDLE];
+        let [w, h] = cell.map(f32::from);
+        let mut pen = 0.;
+        for &(b, small) in letters {
+            let scale = if small { 0.75 } else { 1. };
+            if let Some([u, v]) = glyphs[b as usize].at.map(|at| at.map(f32::from)) {
+                let (x, y) = (x + pen, y + (h - 4.) * (1. - scale));
+                self.p.image(sheet.id(), self.rect([x, y, x + w * scale, y + h * scale]), part(font::SHEET_SIZE, [u, v, u + w, v + h]), C::WHITE);
+            }
+            pen += (w - 1.) * scale;
+        }
+        pen
+    }
+    /// A sign of the letters' sheet, `cell` its place there.
+    pub fn mark(&self, [u, v]: [f32; 2], [x, y]: [f32; 2], color: C) {
+        if let Some(sheet) = self.art.letters().and_then(|l| l.ink(WHITE)) {
+            self.p.image(sheet.id(), self.rect([x, y, x + 39., y + 21.]), part(font::SHEET_SIZE, [u, v, u + 38., v + 20.]), color);
+        }
+    }
+    /// What `draw` draws, further to the right.
+    pub fn shifted(&mut self, x: f32, draw: impl FnOnce(&Self)) {
+        let origin = self.origin;
+        self.origin.x += x * self.scale[0];
+        draw(self);
+        self.origin = origin;
+    }
+    /// A place in the window on the board.
+    pub fn at(&self, p: Pos2) -> [f32; 2] {
+        let d = p - self.origin;
+        [d.x / self.scale[0], d.y / self.scale[1]]
+    }
     /// Letters of the small or middle face as wide as each other, as the game writes them in a match.
     pub fn spaced(&self, face: usize, across: i8, [x, y]: [f32; 2], text: &str) {
         let Some((l, sheet)) = self.art.letters().and_then(|l| Some((l, l.ink(WHITE)?))) else {
@@ -282,6 +326,29 @@ impl<'a> Board<'a> {
                 self.p.image(sheet.id(), self.rect([x, y, x + w, y + h]), part(font::SHEET_SIZE, [u, v, u + w, v + h]), C::WHITE);
             }
         }
+    }
+    /// Leaning letters of the title around `x`.
+    pub fn slanted(&self, [x, y]: [f32; 2], scale: f32, color: C, text: &str) {
+        let Some((l, sheet)) = self.art.letters().and_then(|l| Some((l, l.ink(WHITE)?))) else {
+            return self.text(TITLE, 0, [x, y], scale, color, text);
+        };
+        let Face { cell, glyphs } = &l.faces[TITLE];
+        let [w, h] = cell.map(f32::from);
+        let mut x = x - self.width(TITLE, scale, text) * 0.5;
+        for g in text.bytes().map(|b| &glyphs[b as usize]) {
+            if let Some([u, v]) = g.at.map(|at| at.map(f32::from)) {
+                let r = self.rect([x - f32::from(g.left) * scale, y, x + (w - f32::from(g.left)) * scale, y + h * scale]);
+                let lean = vec2(r.height() * 0.15, 0.);
+                let corners = [r.left_top() + lean, r.right_top() + lean, r.right_bottom() - lean, r.left_bottom() - lean];
+                self.p.quad(sheet.id(), corners, part(font::SHEET_SIZE, [u, v, u + w, v + h]), color);
+            }
+            x += f32::from(g.width) * scale;
+        }
+    }
+    /// A light that thins out from its middle.
+    pub fn blot(&mut self, r: [f32; 4], color: C) {
+        let id = self.art.blot();
+        self.p.light(id, self.rect(r), Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), color);
     }
     /// A message `age` ticks after it came and, once it leaves, `gone` ticks after that.
     pub fn shout(&self, text: &str, s: Shout, age: f32, gone: f32) {

@@ -107,6 +107,12 @@ pub fn title(stage: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn matches_play_the_programs_tracks() {
+        let tracks = [20, 34, 146, 160, 181, 194, 235, 253, 342].map(|stage| super::battle(stage, None, false));
+        assert_eq!(tracks, [27, 28, 36, 40, 41, 42, 43, 49, 54]);
+        assert_eq!([1, 2, 7, 26].map(|foe| super::battle(62, Some(foe), false)), [57, 55, 30, 56]);
+    }
+    #[test]
     #[ignore = "requires OK_SC2"]
     fn decode_loop_points_before_playback() -> anyhow::Result<()> {
         let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());

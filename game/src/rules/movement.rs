@@ -150,7 +150,7 @@ impl Action {
             _ => None,
         }
     }
-    pub(super) fn free(self) -> bool {
+    pub fn free(self) -> bool {
         matches!(self, Self::Idle | Self::Guard | Self::Crouch) || self.travel().is_some()
     }
 }

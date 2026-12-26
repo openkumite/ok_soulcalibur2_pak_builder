@@ -16,7 +16,7 @@ The global **Unlock All Characters** switch starts enabled and shows 24 slots. W
 | --- | --- |
 | Arcade | Six preliminary opponents, a rival battle and Inferno |
 | Versus | Two local players or two peers using rollback |
-| Practice | A command list, input history, frame data, combo counters and five dummy settings |
+| Practice | The command list with its moves shown, attack data and the opponent’s drills |
 | Weapon Master | Play missions, earn gold, buy weapons and unlock fighters |
 | Watch | Two CPU players |
 | Time Attack | Eight CPU matches with a cumulative clock and a best time per fighter |
@@ -94,28 +94,31 @@ CPU players can enter chained throws using the same directional sequences and bu
 
 The game reads 24 fighter entries, their costumes, original compressed motion records, attack timing and damage tables, floor and wall triangles, terrain meshes and ADX music. Stage Select shows the 25 arenas that have a picture in the original, all open from the start; the first six are in its order, the order of the rest is an assumption. `--arena N` also opens the other alternate versions among the 41 stage records. The two narrow bridge variants start along the deck. Record 398 uses the collision and distant corridors from its matching bridge in 370. Record 316 only supplies a platform, so the renderer uses the surrounding hall from 302 while retaining the platform and its effects. These reconstructions still need comparison with the PS2 in the corresponding modes. Four fighters lack an image in the main portrait bank. Their menu portraits are rendered from the corresponding disc models.
 
-This is an early implementation. It has no verified PS2 gameplay parity. The command bindings cover a subset of moves. Complex stance transitions, charge variations, multi-hit scripts, launchers and juggling are incomplete. CPU decisions, attack reach, wall and ring-out behavior, camera and hit effects are provisional, and so are the menus of Practice, team modes and Weapon Master. Some weapon attachments, clothing, transparency, backgrounds and dynamic stage objects render incorrectly. Charade and Inferno rotate through borrowed disciplines with a provisional sequence. Weapon Master is a partial reconstruction. Remaining work includes complete mission conditions, named opponent and equipment choices, shop rules, console menu timing, special weapon properties and broader combat measurements.
+This is an early implementation. It has no verified PS2 gameplay parity. The command bindings cover a subset of moves. Complex stance transitions, charge variations, multi-hit scripts, launchers and juggling are incomplete. CPU decisions, attack reach, wall and ring-out behavior, camera and hit effects are provisional, and so are the menus of team modes and Weapon Master. Some weapon attachments, clothing, transparency, backgrounds and dynamic stage objects render incorrectly. Charade and Inferno rotate through borrowed disciplines with a provisional sequence. Weapon Master is a partial reconstruction. Remaining work includes complete mission conditions, named opponent and equipment choices, shop rules, console menu timing, special weapon properties and broader combat measurements.
 
 ## Practice and replay
 
-### Practice command list
+### Pause menus and Practice
 
-Press Start during Practice to open the list. Use Left and Right to change category. Up and Down select an entry or turn pages in Frames.
+Start opens the original’s pause menu; Triangle (or Escape) goes a page back. Every mode has the command list, Practice also Reset Positions, Practice Options and Character Select, Weapon Master Give Up. Exit returns to the title screen. Time Attack and Survival cannot be paused, as on the PS2: Start only asks whether to leave, and the fight goes on behind the question. The original’s Options (volumes and controller) are in OpenKumite’s own settings.
 
-| Button | Action |
+| Practice Options | Choices |
 | --- | --- |
-| A (horizontal attack) | Reset the position, input history and combo count |
-| B (vertical attack) | Cycle through P2 control, standing guard, crouching guard, CPU and guard after a hit |
-| K (kick) | Reset, play the selected inputs on P1 and resume the fight |
-| Start | Resume without resetting |
+| Training Type | Free Style (a drill) or VS CPU |
+| Free Style Settings | Stand and Crouch (Normal, Guard, Guard All, Guard 2nd Attack), Down, Jump, 8-Way Run, Attack, Guard Impact, and which controller moves the opponent |
+| CPU Level | Easy to Extremely Hard, for VS CPU |
+| Counter | None, or the first hit of a combo counts as a counter |
+| Information Type | Full shows Attack Data, Simple the gauges and the hits’ heights, None only the gauges |
 
-The eight categories come from your US export. A, B, K, Throws and Misc. group the commands. Signature, Quick and Power repeat selected entries. The number pad describes directions facing right, with 6 forward and 2 down. A plus joins simultaneous buttons. A trailing dash means hold. Frames lists the engine's direct bindings with active frames, duration and damage. The three bonus styles without named lists open Frames directly.
+With Stand Normal a second controller can move the opponent. The original’s other kinds of counter (Run, Sidestep and Back Dash) are missing because the rules know one kind. How the drills are timed, and what Simple and None leave out, is provisional.
 
-Try Taki's Misc. category. The Possession entries start by playing down, down-back, back before the attack. For Talim try A+B, then down-forward+A+B. Change the dummy to guard after a hit to check where a string can be blocked.
+The command list has the eight categories of your US export: A, B, K, Throws and Misc. group the commands, Signature, Quick and Power repeat selected entries, and Help explains the signs. In Practice, Cross shows the chosen move over and over; Square hides its entry and Triangle returns to the list. The three bonus styles have no named list.
+
+Try Taki's Misc. category. The Possession entries start by playing down, down-back, back before the attack. For Talim try A+B, then down-forward+A+B. Set the opponent to Guard 2nd Attack to check where a string can be blocked.
 
 The Throws tab includes three attacks against a downed opponent. With Astaroth, press down + A for Dark Immolator. Press down + A+B or down + B+K for Burial. With Voldo, hold down-back + B through impact for Grave Robber. Practice puts the dummy on the floor for these entries and delays automatic recovery. P2 can still roll away or get up. During a match the target must still be down when the attack connects.
 
-Playback uses the command’s recorded setup to position the dummy for close, side and rear attacks. With the default P2 setting, the dummy crouches during the two low throw demonstrations. A live P2 input or another dummy setting overrides this behavior. A moving or guarding opponent can turn before the catch. Some moves still require a manual setup, including knockdowns and incoming hits.
+Playback uses the command’s recorded setup to position the dummy for close, side and rear attacks. With the default options, the dummy crouches during the two low throw demonstrations. A live P2 input or another dummy setting overrides this behavior. A moving or guarding opponent can turn before the catch. Some moves still require a manual setup, including knockdowns and incoming hits.
 
 The US pack test plays 2,530 named entries from 19 styles on both sides, including repeated category entries. Each entry must begin an action, including a stance or throw attempt. The tests compare the opening actions of 29 entries and six wake-up attacks with PS2 observations. They also compare the full action sequences of 21 Maxi entries against US Practice, including 18 from the Misc. tab. The three downed-target entries also follow the observed strike and paired action sequences. Other lying poses, side angles and damage totals still need comparison. Timing and follow-ups for other inputs also need individual verification.
 

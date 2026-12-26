@@ -12,6 +12,7 @@ mod hud;
 mod light;
 mod master;
 mod menu;
+mod pause;
 mod performance;
 mod practice;
 mod replay;
@@ -167,7 +168,9 @@ struct Play {
     spot: usize,
     rolled: (bool, usize),
     art: hud::Art,
-    paused: bool,
+    /// The window START opened in a fight, and when something in it was last chosen.
+    pause: Option<pause::Pause>,
+    since: usize,
     tick: usize,
     series: Series,
     team_size: usize,
@@ -198,6 +201,9 @@ fn default_outfit(mode: Mode, picks: [usize; 2], seat: usize, count: usize) -> u
         0
     }
 }
+
+/// The CPU's profile of each level's name. (Provisional.)
+const PROFILES: [usize; 6] = [2, 4, 5, 6, 7, 9];
 
 impl Play {
     fn new(root: &Path, args: &[String]) -> Result<Self> {
@@ -292,7 +298,8 @@ impl Play {
             spot: 1,
             rolled: (false, 0),
             art: hud::Art::default(),
-            paused: false,
+            pause: None,
+            since: 0,
             tick: 0,
             team_size,
             series: Series::default(),
@@ -393,12 +400,11 @@ impl Play {
             (fight.call, fight.opening) = (true, rules::CALL);
         }
         if fight.training {
-            self.training = practice::Training::new(&fight);
+            self.training = practice::Training::new(self.training.setup);
         }
         // (two apart have the same rules whatever each has chosen)
         let chosen = if self.live() { &menu::Settings::default() } else { &self.settings };
-        // How the levels' names map to the ten profiles is provisional.
-        let level = [2, 4, 5, 6, 7, 9][chosen.level(self.mode, self.variant)];
+        let level = PROFILES[if fight.training { self.training.setup.level } else { chosen.level(self.mode, self.variant) }];
         fight.cpu_profile(self.cpu_level.checked_sub(1).unwrap_or(level + self.series.cleared.min(5) as usize));
         if self.mode != Mode::WeaponMaster {
             (fight.target_wins, fight.life, fight.limit) = chosen.rules(self.mode, self.variant);
@@ -425,7 +431,7 @@ impl Play {
         self.fight = Some(fight);
         self.scene = Some(scene);
         self.screen = Screen::Fight;
-        self.paused = false;
+        self.pause = None;
         Ok(())
     }
     fn live(&self) -> bool {
@@ -439,7 +445,7 @@ impl Play {
         self.versus = None;
         self.replay = Default::default();
         self.voices = Default::default();
-        self.paused = false;
+        self.pause = None;
         self.ready = [false; 2];
         self.roster();
         self.series = Series::default();
@@ -724,14 +730,17 @@ impl Play {
                     }
                     return false;
                 }
-                if key == Key::Back {
-                    self.leave()
-                } else if self.paused && key == Key::Start {
-                    self.paused = false;
-                } else if self.paused && self.mode == Mode::Practice {
-                    if let Some(f) = &mut self.fight {
-                        self.paused = !self.training.key(key, f);
+                if self.pause.is_some() {
+                    self.pause_key(key);
+                } else if let Some(show) = &mut self.training.show {
+                    if key == Key::Button(0) {
+                        show.data = !show.data;
+                    } else if key == Key::Start || menu::backs(key) {
+                        self.pause = self.training.hide();
+                        self.since = self.tick;
                     }
+                } else if key == Key::Back && (self.cut.is_some() || self.fight.as_ref().is_some_and(Fight::match_over)) {
+                    self.leave()
                 } else if confirm && self.replay.skip() {
                     return false;
                 } else if let (Some(cut), Some(fight)) = (self.cut, &self.fight) {
@@ -755,8 +764,8 @@ impl Play {
                     if confirm && fight.finished > 20 {
                         return self.next_bout();
                     }
-                } else if key == Key::Start && !self.mode.timed() {
-                    self.paused = true
+                } else if matches!(key, Key::Start | Key::Back) {
+                    self.open_pause(side);
                 }
             }
         }
@@ -861,7 +870,7 @@ impl Play {
     /// A key. True: a menu took it, and what is held with it.
     fn command(&mut self, side: usize, key: Key) -> Result<bool> {
         // (in a match the attacks and directions are the fighter's)
-        let menu = self.screen != Screen::Fight || self.paused || matches!(key, Key::Start | Key::Back) || self.fight.as_ref().is_some_and(Fight::match_over);
+        let menu = self.screen != Screen::Fight || self.pause.is_some() || self.training.show.is_some() || matches!(key, Key::Start | Key::Back) || self.fight.as_ref().is_some_and(Fight::match_over);
         if side > 1 || !menu {
             return Ok(false);
         }
@@ -906,12 +915,17 @@ impl Play {
             };
             self.track.update(&self.root, id);
         }
-        kumite_sdk::duck(self.paused);
+        kumite_sdk::duck(self.paused());
     }
 
     fn update(&mut self, input: &Input) -> Result<()> {
         if input.blurred && self.screen == Screen::Fight && !self.live() {
-            self.paused = true;
+            if self.pause.is_none() {
+                self.open_pause(0);
+            }
+            if let Some(pause) = &mut self.pause {
+                pause.still = true;
+            }
         }
         // (the picture's shape matters only when it is drawn)
         if self.screen == Screen::Meeting && self.tick >= self.entered + MEETING {
@@ -947,14 +961,11 @@ impl Play {
             return Ok(());
         }
         self.tick = self.tick.wrapping_add(1);
-        if !self.paused && self.replay.tick() {
+        if !self.paused() && self.replay.tick() {
             return Ok(());
         }
-        let pads = if taken { [0; 2] } else { [input.pads[0], input.pads[1]] };
+        let pads = if taken || self.pause.is_some() { [0; 2] } else { [input.pads[0], input.pads[1]] };
         self.advance(pads.map(pad))?;
-        if self.demo.as_ref().is_some_and(|d| d.commands && d.frames == self.tick) {
-            self.paused = true;
-        }
         if let Some(name) = self.name.take() {
             kumite_sdk::voice(4, &name);
         }
@@ -966,7 +977,7 @@ impl Play {
 
     /// The match or its cinematic, one tick on.
     fn advance(&mut self, mut input: [Pad; 2]) -> Result<()> {
-        if self.paused {
+        if self.paused() {
             return Ok(());
         }
         let live = self.live();
@@ -1086,14 +1097,12 @@ impl Play {
 
 /// What the command line asks of a picture's fight (`docs/soulcalibur2.md`).
 struct Demo {
-    frames: usize,
     distance: Option<f32>,
     attack: Option<usize>,
     /// The grab's buttons, pressed at the first tick.
     throw: u8,
     guard: bool,
     cpu: bool,
-    commands: bool,
     take: usize,
     cut: Option<Cut>,
 }
@@ -1111,13 +1120,11 @@ impl Demo {
             Some(_) => anyhow::bail!("--throw expects a or b in Practice"),
         };
         Ok(Self {
-            frames: opt("--frames").context("--frames")?.parse()?,
             distance: opt("--distance").map(str::parse).transpose()?,
             attack: opt("--attack").map(str::parse).transpose()?,
             throw,
             guard: flag("--practice") && flag("--guard"),
             cpu: flag("--cpu-demo"),
-            commands: flag("--practice") && flag("--commands"),
             take,
             cut: victory.filter(|_| !flag("--intro")).map(|seat| Cut::winner(seat - 1, take)),
         })
@@ -1407,16 +1414,56 @@ mod mode_tests {
         assert_eq!(stages, [Shot::Arena, Shot::Entrance(0), Shot::Entrance(1)]);
         g.cut = Cut::opening(g.mode, 0);
         assert!(!g.choose(0, Key::Start));
-        assert!(g.cut.is_none() && !g.paused);
+        assert!(g.cut.is_none() && g.pause.is_none());
         assert_eq!(g.fight.as_ref().unwrap().time, 0);
         assert_eq!(g.series.elapsed, 0);
         result(&mut g, 1, 20);
         g.cut = Some(Cut::winner(1, 0));
         assert!(!g.choose(0, Key::Start));
         assert!(g.screen == Screen::Fight && g.fight.as_ref().unwrap().match_over());
-        assert!(g.cut.unwrap().holding(g.fight.as_ref().unwrap()) && !g.paused);
+        assert!(g.cut.unwrap().holding(g.fight.as_ref().unwrap()) && g.pause.is_none());
         assert!(!g.choose(0, Key::Start));
         assert!(g.screen == Screen::Roster && g.cut.is_none());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OK_SC2"]
+    fn the_pause_menus_do_what_they_say() -> Result<()> {
+        engine();
+        let mut g = game(Mode::Practice)?;
+        load(&mut g)?;
+        let press = |g: &mut Play, keys: &[Key]| keys.iter().for_each(|&k| assert!(!g.choose(0, k)));
+        let (ok, back) = (Key::Button(2), Key::Button(1));
+        press(&mut g, &[Key::Start]);
+        assert!(g.paused());
+        press(&mut g, &[back]);
+        assert!(!g.paused());
+        // Practice Options: against the CPU, then the drill STAND GUARD once that can be chosen again.
+        press(&mut g, &[Key::Start, Key::Down, Key::Down, ok, Key::Down, Key::Right, Key::Down]);
+        assert!(g.training.setup.cpu);
+        press(&mut g, &[Key::Right, Key::Up, Key::Left, Key::Down, ok, Key::Down, ok, Key::Down, Key::Down, ok]);
+        assert!(!g.training.setup.cpu && g.training.setup.level == 2 && g.training.setup.drill == (0, 1));
+        press(&mut g, &[back, back, Key::Down, ok, Key::Down, ok]);
+        assert!(!g.paused() && g.training.show.as_ref().is_some_and(|s| s.at == (0, 1) && s.data));
+        press(&mut g, &[Key::Button(0), back]);
+        assert!(g.paused() && g.training.show.is_none());
+        press(&mut g, &[back, Key::Down, Key::Down, ok, ok]);
+        assert!(g.paused() && g.screen == Screen::Fight);
+        press(&mut g, &[ok, Key::Up, ok]);
+        assert!(g.screen == Screen::Title && g.pause.is_none() && g.fight.is_none());
+
+        // Against the clock there is only the question, and the clock goes on.
+        let mut g = game(Mode::TimeAttack)?;
+        g.choose(0, Key::Start);
+        load(&mut g)?;
+        g.cut = None;
+        press(&mut g, &[Key::Start]);
+        assert!(g.pause.is_some() && !g.paused());
+        press(&mut g, &[ok]);
+        assert!(g.pause.is_none() && g.screen == Screen::Fight);
+        g.update(&Input { blurred: true, ..Default::default() })?;
+        assert!(g.paused());
         Ok(())
     }
 
