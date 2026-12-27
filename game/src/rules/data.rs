@@ -208,7 +208,8 @@ impl Animation {
                 delta = step.lerp(delta, tick as f32 * 0.5);
             }
             root += delta;
-            f.pose.root = root;
+            // (the travel counts from the window's start, the height from the floor)
+            f.pose.root = root.with_y(f.pose.root.y);
             frames.push(f);
         }
         self.frames = frames;

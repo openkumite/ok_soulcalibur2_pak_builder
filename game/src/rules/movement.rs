@@ -398,6 +398,20 @@ mod tests {
 
     #[test]
     #[ignore = "requires an exported US disc in OK_SC2"]
+    fn everybody_moves_with_the_hips_over_the_floor() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
+        for slot in (0..ok_soulcalibur2_converter::FIGHTER_IDS.len()).filter(|s| !matches!(s, 18 | 19)) {
+            let actor = Actor::new(&root, slot, slot, 0)?;
+            for (row, track) in &actor.style.movement.0 {
+                let low = (0..track.clip.ticks).map(|t| track.clip.sample(t).pose.root.y).fold(f32::MAX, f32::min);
+                assert!(low > 0.4, "fighter {slot}, row {row}: hips at {low} m");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an exported US disc in OK_SC2"]
     fn all_eight_opening_strides() -> Result<()> {
         let mut f = practice()?;
         // Eight ticks into the run clip, relative to the first input.
