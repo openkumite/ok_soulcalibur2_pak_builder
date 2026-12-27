@@ -19,8 +19,10 @@ pub(super) fn flame_light(id: usize, tick: usize) -> f32 {
 /// What the program multiplies a surface's painted colors by: the burning sky of arena 160 and the rocks before it (a PS2
 /// dump).
 /// shortcut: the PS2 lets these swell and fade slowly; make them follow the tick when that is measured.
-pub(super) fn strength(arena: usize, image: Option<usize>) -> Vec4 {
+pub(super) fn strength(arena: usize, image: Option<usize>, blend: Option<Blend>) -> Vec4 {
     let (light, alpha) = match (arena, image) {
+        // The early arena 0 has 0.5 for a full alpha in all that is blended.
+        (0, _) if blend != Some(Blend::Solid) => (1., 2.),
         (160, Some(0)) => (0.42, 1.),
         (160, Some(2)) => (0.52, 0.22),
         (160, Some(3)) => (1., 0.11),
@@ -79,6 +81,13 @@ mod tests {
         let mut dimmed = [200, 100, 50, 55];
         on(Blend::Dim, 6, None, &mut dimmed);
         assert_eq!(dimmed, [0, 0, 0, 200]);
+    }
+    #[test]
+    fn the_early_arena_s_walls_are_solid() {
+        let wall = |arena| [Vertex { color: (Vec4::new(1., 1., 1., 0.5) * strength(arena, Some(26), Some(Blend::Cover))).to_array(), ..Default::default() }];
+        assert!(layer(Blend::Cover, 0, None, &mut [90, 80, 70, 255], &wall(0)).is_none());
+        assert!(layer(Blend::Cover, 0, None, &mut [90, 80, 70, 255], &wall(104)).is_some());
+        assert_eq!(strength(0, Some(26), Some(Blend::Solid)), Vec4::ONE);
     }
     #[test]
     fn torch_fill_is_continuous_and_follows_the_shared_hall() {
