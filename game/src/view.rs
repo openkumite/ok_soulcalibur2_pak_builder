@@ -63,16 +63,25 @@ impl Finish {
     }
 }
 
+/// Whether a face is level enough for a shadow to lie on it, and not far outside every ring.
+fn level([a, b, c]: &[Vec3; 3]) -> bool {
+    let n = (b - a).cross(c - a);
+    n.y * n.y > 0.25 * n.length_squared() && [a, b, c].iter().any(|p| p.with_y(0.).length() < 60.)
+}
+
 struct Part<M> {
     mesh: M,
     /// How far its texture moves a second.
     flow: Option<Vec2>,
     remap: Vec<usize>,
     vertices: Vec<Vertex>,
+    indices: Vec<u32>,
 }
 struct Object<G: Gpu> {
     model: Model,
     floor: Vec<Patch>,
+    /// The solid faces a shadow can lie on, three corners each.
+    ground: Vec<Vec3>,
     parts: Vec<Part<G::Mesh>>,
 }
 impl<G: Gpu> Object<G> {
@@ -120,6 +129,7 @@ impl<G: Gpu> Object<G> {
         }
         let mut parts = Vec::new();
         let mut floor = Vec::new();
+        let mut ground = Vec::new();
         let mut ids = vec![u32::MAX; points.len()];
         for ((image, material, alpha, finish, stage), mut indices) in batches {
             if indices.is_empty() {
@@ -127,7 +137,7 @@ impl<G: Gpu> Object<G> {
             }
             let mut remap = Vec::new();
             let mut vertices = Vec::new();
-            let strength = if group == 3 { super::scenery::strength(slot, image) } else { Vec4::ONE };
+            let strength = if group == 3 { super::scenery::strength(slot, image, stage.and_then(|s| s.0)) } else { Vec4::ONE };
             for i in &mut indices {
                 let id = *i as usize;
                 if ids[id] == u32::MAX {
@@ -172,6 +182,7 @@ impl<G: Gpu> Object<G> {
                 v.material = layer.map_or(response, |(_, cell)| cell);
             }
             if group == 3 && !background && layer.is_none() {
+                ground.extend(indices.as_chunks::<3>().0.iter().map(|face| face.map(|i| Vec3::from_array(vertices[i as usize].pos))).filter(level).flatten());
                 floor.extend(indices.as_chunks::<3>().0.iter().filter_map(|face| {
                     let tri = face.map(|i| &vertices[i as usize]);
                     Patch::new(tri.map(|v| Vec3::from_array(v.pos)), tri.map(|v| Vec3::from_slice(&v.color)))
@@ -187,10 +198,10 @@ impl<G: Gpu> Object<G> {
                 _ => None,
             };
             let mesh = r.mesh(picture, kind, group != 3 || flow.is_some(), &vertices, &indices);
-            parts.push(Part { mesh, flow, vertices, remap });
+            parts.push(Part { mesh, flow, vertices, indices, remap });
         }
         ensure!(!parts.is_empty(), "empty model {group}/{slot}");
-        Ok(Self { model, parts, floor })
+        Ok(Self { model, parts, floor, ground })
     }
     /// The moving textures at a tick.
     fn run(&mut self, r: &G, tick: usize) {
@@ -326,6 +337,16 @@ impl<G: Gpu> Player<G> {
         self.pose(r, &guest.actor, &[], Source::Guest(guest.tick, paired))?;
         Ok(())
     }
+    /// The corners of the body and its weapon as they were last posed, and the triangles between them.
+    pub fn shape(&self) -> (Vec<Vec3>, Vec<u32>) {
+        let (mut points, mut triangles) = (Vec::new(), Vec::new());
+        for part in self.body.parts.iter().chain(self.weapon.iter().flat_map(|w| &w.parts)) {
+            let first = points.len() as u32;
+            points.extend(part.vertices.iter().map(|v| Vec3::from_array(v.pos)));
+            triangles.extend(part.indices.iter().map(|i| first + i));
+        }
+        (points, triangles)
+    }
     pub fn meshes<'a>(&'a self, out: &mut Vec<&'a G::Mesh>) {
         self.body.meshes(out);
         if let Some(w) = &self.weapon {
@@ -436,6 +457,15 @@ impl<G: Gpu> Preview<G> {
         let mut out = Vec::new();
         self.stage.meshes(&mut out);
         out
+    }
+    /// The faces a shadow can lie on, three corners each.
+    pub fn ground(&self) -> &[Vec3] {
+        &self.stage.ground
+    }
+    /// Towards the light that casts the shadows, and how much they darken.
+    pub fn shadow(&self) -> (Vec3, f32) {
+        let slope = self.light.slope();
+        (Vec3::new(slope.x, 1., slope.y), 0.54)
     }
     pub fn lighting(&self, camera: &mut Camera, tick: usize) {
         camera.tick = tick as u32;
@@ -685,6 +715,14 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadows_lie_on_level_faces_near_the_ring() {
+        let floor = [Vec3::ZERO, Vec3::X, Vec3::Z];
+        assert!(level(&floor));
+        assert!(!level(&[Vec3::ZERO, Vec3::X, Vec3::Y]));
+        assert!(!level(&floor.map(|p| p + Vec3::X * 100.)));
+    }
 
     #[test]
     fn skin_keeps_coverage_and_uses_a_softer_highlight() {
