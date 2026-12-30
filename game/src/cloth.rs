@@ -31,7 +31,9 @@ fn cloth_root(name: &str, parent: usize) -> bool {
     let Some(prefix) = name.strip_suffix("__swing") else { return false };
     let prefix = prefix.to_ascii_lowercase();
     let names: &[&str] = match parent {
-        0 | 1 | 12 => &["himo", "obi", "tare", "nuno", "kosinuno", "sku", "coat", "skirt", "jacket", "mant", "uwagi", "fuku", "maedare", "usiro", "chima", "scf", "maehim"],
+        0 | 1 | 12 => &[
+            "himo", "obi", "tare", "nuno", "kosinuno", "sku", "coat", "skirt", "jacket", "mant", "uwagi", "fuku", "maedare", "usiro", "chima", "scf", "maehim", "maf", "scarf", "skarf", "mae1", "yure",
+        ],
         5 | 6 | 9 | 10 => &["sode", "nuno", "himo"],
         _ => return false,
     };
@@ -97,7 +99,8 @@ impl Cloth {
             if elapsed != Some(0) {
                 // Retain the cut of the garment. Only the unsupported end
                 // lags behind the fighter and falls under gravity.
-                let goal = pivot + (rest - Vec3::Y * 0.21).normalize_or_zero() * link.length;
+                // (what is cut to lie level, like a cloak, falls the more)
+                let goal = pivot + (rest - Vec3::Y * (0.21 + 0.9 * (1. + rest.y))).normalize_or_zero() * link.length;
                 let mut tip = match elapsed {
                     Some(n) => goal.lerp(link.tip + link.velocity * 0.72 * n as f32, 0.56_f32.powi(n as i32)),
                     None => goal,
