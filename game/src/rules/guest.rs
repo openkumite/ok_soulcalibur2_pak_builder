@@ -214,10 +214,28 @@ impl Guest {
     }
     pub fn hit(&mut self, h: &Contact, source: &View) {
         let away = (self.position() - source.position).with_y(0.).normalize_or_zero();
-        self.shift(away * if h.blocked { 0.09 } else { 0.22 });
-        if !h.blocked {
-            self.health = (self.health - h.attack.damage).max(0);
-            self.actor.foreign_hit(self.health == 0 || h.attack.knockdown || h.counter && h.attack.counter_knockdown);
+        if h.blocked {
+            return self.shift(away * 0.09);
+        }
+        self.health = (self.health - h.attack.damage).max(0);
+        let falls = self.health == 0 || h.attack.knockdown || h.counter && h.attack.counter_knockdown;
+        // The very blow if another of this fighter gave it, else the likest of his own.
+        let p = &mut self.actor;
+        let own = format!("sc2_{}_", p.style.owner);
+        let row = h.attack.name.strip_prefix(&own).and_then(|row| row.parse().ok());
+        let same = p.style.strikes.iter().find(|a| Some(a.row) == row && a.damage > 0);
+        let like = || {
+            let level = |a: &super::data::Attack| match a.level {
+                super::data::Level::High => Level::High,
+                super::data::Level::Low => Level::Low,
+                _ => Level::Mid,
+            };
+            let struck = p.style.strikes.iter().filter(|a| a.damage > 0);
+            struck.min_by_key(|a| (a.blow.knocks_down(false, p) != falls, level(a) != h.attack.level, (a.damage * 10000 / LIFE - h.attack.damage).abs()))
+        };
+        match same.map(|a| (a.blow, h.counter)).or_else(|| like().map(|a| (a.blow, false))) {
+            Some((blow, counter)) => p.receive(blow, away, away, false, counter),
+            None => p.foreign_hit(falls),
         }
     }
     pub fn release(&mut self, v: &View) {

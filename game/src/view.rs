@@ -4,6 +4,7 @@ use super::effects::Effects;
 use super::gpu::{Gpu, Sdk};
 use super::hair::Hair;
 use super::light::{self, Lighting, Patch};
+use super::lining::Lining;
 use super::performance::{Framing, NUMBER};
 use super::result::Lens;
 use super::{Cut, Shot};
@@ -71,6 +72,7 @@ fn level([a, b, c]: &[Vec3; 3]) -> bool {
 
 struct Part<M> {
     mesh: M,
+    lit: bool,
     /// How far its texture moves a second.
     flow: Option<Vec2>,
     remap: Vec<usize>,
@@ -79,6 +81,7 @@ struct Part<M> {
 }
 struct Object<G: Gpu> {
     model: Model,
+    lining: Lining,
     floor: Vec<Patch>,
     /// The solid faces a shadow can lie on, three corners each.
     ground: Vec<Vec3>,
@@ -91,8 +94,16 @@ impl<G: Gpu> Object<G> {
     fn read(r: &G, sections: &[&[u8]], group: usize, slot: usize, background: bool, weapon: bool) -> Result<Self> {
         let data = sections.first().context("missing model")?;
         let images = texture::textures(data)?;
-        let model = model::read(data, &images)?;
+        let mut model = model::read(data, &images)?;
         let mut points = model.pose(&model::world(&model.joints)?)?;
+        if group == 4 {
+            super::lining::turn_fur(&mut model, &mut points, |id| {
+                let texels = images.iter().find(|t| t.index == id).map(|t| t.decode()).unwrap_or_default();
+                let whole = texels.iter().skip(3).step_by(4).filter(|a| !(16..240).contains(*a)).count();
+                whole * 400 < texels.len()
+            });
+        }
+        let lining = if group == 4 { super::lining::part(&mut model, &points) } else { Lining::default() };
         if group == 3 {
             for (point, _) in &mut points {
                 *point = crate::rules::stage_position(slot, *point);
@@ -106,9 +117,10 @@ impl<G: Gpu> Object<G> {
             }
             let indices = &model.indices[draw.indices.clone()];
             let costume = group == 4 && !weapon;
-            let alpha = if costume || group == 3 { draw.alpha } else { None };
+            let alpha = draw.alpha;
             let finish = if costume { draw.lighting.map(Finish::read) } else { None };
-            let stage = (group == 3).then_some((draw.blend, draw.flags, draw.motion));
+            // (and a fighter's glows and shades: Necrid's weapon)
+            let stage = (group == 3 || matches!(draw.blend, Some(Blend::Add | Blend::Take))).then_some((draw.blend, draw.flags, draw.motion));
             let key = (draw.texture, draw.material, alpha, finish, stage);
             let place = batches.iter().position(|b| b.0 == key).unwrap_or_else(|| {
                 batches.push((key, Vec::new()));
@@ -192,16 +204,16 @@ impl<G: Gpu> Object<G> {
                 (Some(t), Some(rgba)) => (t.w, t.h, &rgba[..], if solid { Filter::Gloss } else { Filter::Smooth }),
                 _ => (1, 1, &[255; 4][..], Filter::Sharp),
             };
-            let kind = if group == 3 { layer.map_or(Surface::Scenery, |(kind, _)| kind) } else { Surface::Actor };
+            let kind = layer.map_or(if group == 3 { Surface::Scenery } else { Surface::Actor }, |(kind, _)| kind);
             let flow = match stage {
                 Some((_, _, Some(Motion::Flow(speed)))) => Some(speed),
                 _ => None,
             };
             let mesh = r.mesh(picture, kind, group != 3 || flow.is_some(), &vertices, &indices);
-            parts.push(Part { mesh, flow, vertices, indices, remap });
+            parts.push(Part { mesh, lit: layer.is_none(), flow, vertices, indices, remap });
         }
         ensure!(!parts.is_empty(), "empty model {group}/{slot}");
-        Ok(Self { model, parts, floor, ground })
+        Ok(Self { model, lining, parts, floor, ground })
     }
     /// The moving textures at a tick.
     fn run(&mut self, r: &G, tick: usize) {
@@ -217,13 +229,16 @@ impl<G: Gpu> Object<G> {
         }
     }
     fn place(&mut self, r: &G, bones: &[Mat4], exposure: f32) -> Result<()> {
-        let points = self.model.pose(bones)?;
+        let mut points = self.model.pose(bones)?;
+        self.lining.hold(&mut points);
         for part in &mut self.parts {
             for (vertex, &id) in part.vertices.iter_mut().zip(&part.remap) {
                 let (point, normal) = points[id];
                 vertex.pos = point.to_array();
                 vertex.normal = normal.extend(0.).to_array();
-                vertex.material[3] = exposure;
+                if part.lit {
+                    vertex.material[3] = exposure;
+                }
             }
             r.update(&mut part.mesh, &part.vertices);
         }
@@ -302,9 +317,23 @@ pub struct Player<G: Gpu> {
     body: Object<G>,
     weapon: Option<Object<G>>,
     weapon_style: Option<usize>,
+    trail: super::trail::Trail,
     root: std::path::PathBuf,
 }
 impl<G: Gpu> Player<G> {
+    /// The dust of its fall, its Soul Charge and its weapon's trail, seen from `eye`.
+    pub fn flourish(&self, sparks: &mut super::effects::Sparks, actor: &Actor, eye: Vec3) -> Result<()> {
+        if actor.action == Action::Down && actor.fall_distance == 0. && actor.frame < 16 {
+            sparks.dust(actor.position + Vec3::Y * actor.elevation, actor.frame, eye);
+        }
+        sparks.aura(actor, &self.body.model, eye)?;
+        if let Action::Strike(id) = actor.action
+            && actor.style.strikes[id].mask & 0x00f0_0000 != 0
+        {
+            sparks.trail(actor, 0);
+        }
+        Ok(())
+    }
     pub fn load(r: &G, root: &Path, actor: &Actor, outfit: usize) -> Result<Self> {
         let slot = fighter_slot(actor.slot) + outfit;
         let bytes = record(root, 4, slot)?;
@@ -322,6 +351,7 @@ impl<G: Gpu> Player<G> {
             body,
             weapon: None,
             weapon_style: None,
+            trail: Default::default(),
             root: root.to_owned(),
         })
     }
@@ -422,6 +452,7 @@ impl<G: Gpu> Player<G> {
             if transforms.is_empty() {
                 transforms.push(world)
             }
+            self.trail.pose(&weapon.model.joints, &mut transforms, frame.whips(), stamp, ground.y);
             weapon.place(r, &transforms, exposure)?;
         }
         Ok(Framing::new(&matrices, ground))

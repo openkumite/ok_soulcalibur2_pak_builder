@@ -60,6 +60,9 @@ impl Attachment {
     }
 }
 
+const CLOSED: f32 = 0.08;
+const OPEN: f32 = 0.2;
+
 #[derive(Clone)]
 pub struct Frame {
     pub pose: Pose,
@@ -124,15 +127,23 @@ impl Frame {
         let mut out = Vec::with_capacity(joints.len());
         for (i, joint) in joints.iter().enumerate() {
             let key = match i {
-                0 | 1 => self.weapons[i].or(style.scabbards[i]),
+                0 | 1 => self.weapons[i].or(style.scabbards[i]).or(style.held[i].filter(|_| joint.parent.is_none())),
                 2 => style.scabbards[0].or(self.weapons[2]),
                 3 => style.scabbards[1],
                 _ => None,
             };
-            let base = if let Some(m) = key.and_then(|track| track.matrix(world, root, body, &out)) {
-                m
-            } else if let Some(parent) = joint.parent {
-                *out.get(parent).context("invalid weapon rig")?
+            // (a key places the bone itself, its own offset is only for the model at rest)
+            if let Some(m) = key.and_then(|track| track.matrix(world, root, body, &out)) {
+                out.push(m);
+                continue;
+            }
+            let base = if let Some(parent) = joint.parent {
+                let base = *out.get(parent).context("invalid weapon rig")?;
+                if joint.name.starts_with("BUKI_") {
+                    out.push(base * Mat4::from_translation(Vec3::X * if i == 1 { 0. } else { self.stretch() }));
+                    continue;
+                }
+                base
             } else {
                 let palm = body.get(if i == 0 { 7 } else { 11 }).context("missing weapon attachment")?;
                 *palm * Mat4::from_rotation_translation(Quat::from_rotation_y(-1.2), Vec3::new(0.06, 0.03, 0.))
@@ -140,6 +151,14 @@ impl Frame {
             out.push(base * joint.local());
         }
         Ok(out)
+    }
+    /// From one piece of a whip to the next: closed they make a sword.
+    fn stretch(&self) -> f32 {
+        self.weapons[2].map_or(CLOSED, |w| w.position.length().clamp(CLOSED, OPEN))
+    }
+    /// Whether the motion leads the first pieces of a whip, and the others swing after them.
+    pub fn whips(&self) -> bool {
+        self.weapons[2].is_some_and(|w| w.parent == 24)
     }
     pub fn matrices(&self, model: &ok_soulcalibur2_converter::model::Model, world: Mat4) -> Result<Vec<Mat4>> {
         self.joint_matrices(&model.joints, world)
@@ -303,6 +322,8 @@ pub struct Style {
     pub(crate) rest_lift: f32,
     pub rig: Vec<ok_soulcalibur2_converter::model::Joint>,
     scabbards: [Option<Attachment>; 2],
+    /// How the hands hold the weapons where a motion does not say it.
+    held: [Option<Attachment>; 2],
     pub owner: usize,
     pub weapon: usize,
     pub idle: Animation,
@@ -611,6 +632,15 @@ impl Style {
                 scabbards[i] = std::iter::once(&idle).chain(strikes.iter().map(|s| &s.clip)).filter_map(|clip| clip.frames.first()?.weapons[i]).find(|track| track.parent == parent);
             }
         }
+        // The grip most motions have.
+        let held = [(0, 9), (1, 13)].map(|(i, palm)| {
+            let mut grips = std::collections::BTreeMap::<[i32; 6], (usize, Attachment)>::new();
+            for grip in strikes.iter().flat_map(|s| &s.clip.frames).filter_map(|f| f.weapons[i]).filter(|a| a.parent == palm) {
+                let (at, along) = (grip.position * 50., grip.rotation * Vec3::X * 5.);
+                grips.entry([at.x, at.y, at.z, along.x, along.y, along.z].map(|v| v.round() as i32)).or_insert((0, grip)).0 += 1;
+            }
+            grips.into_values().max_by_key(|g| g.0).map(|g| g.1)
+        });
         use ok_soulcalibur2_converter::{model, texture};
         let read = |data: &[u8]| model::read(data, &texture::textures(data)?);
         let body_bytes = record(root, 4, fighter_slot(body_index))?;
@@ -655,6 +685,7 @@ impl Style {
             owner: index,
             weapon: weapon_id,
             scabbards,
+            held,
             idle,
             guard: clip(5)?,
             crouch: clip(6)?,
@@ -674,6 +705,33 @@ impl Style {
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "needs OK_SC2"]
+    fn linked_weapons_lie_where_the_motions_put_them() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").context("set OK_SC2")?);
+        let body = vec![Mat4::IDENTITY; 21];
+        let weapon = |f: usize| -> Result<_> {
+            let bytes = record(&root, 4, fighter_slot(f) + 16)?;
+            Ok((Style::load(&root, f)?, ok_soulcalibur2_converter::model::read(sections(&bytes)[0], &[])?))
+        };
+        // Maxi's rods hang by the ends that lie at their bones, on a short cord.
+        let (maxi, rods) = weapon(3)?;
+        let mut gaps = Vec::new();
+        for frame in maxi.strikes.iter().flat_map(|s| &s.clip.frames).filter(|f| f.weapons[1].is_some()) {
+            let m = frame.weapon_matrices(&maxi, &rods, Mat4::IDENTITY, &body)?;
+            gaps.push(m[0].w_axis.distance(m[1].w_axis));
+        }
+        gaps.sort_by(f32::total_cmp);
+        assert!(gaps[gaps.len() * 95 / 100] < 0.35);
+        // Ivy's blade at rest is a sword.
+        let (ivy, blade) = weapon(6)?;
+        let m = ivy.idle.sample(0).weapon_matrices(&ivy, &blade, Mat4::IDENTITY, &body)?;
+        assert!((0.5..0.7).contains(&m[0].w_axis.distance(m[8].w_axis)));
+        // Voldo's lie along his forearms.
+        let (voldo, _) = weapon(4)?;
+        assert!(voldo.held.iter().all(|h| h.is_some_and(|h| (h.rotation * Vec3::X).x > 0.85)));
+        Ok(())
+    }
     #[test]
     #[ignore = "requires OK_SC2"]
     fn us_move_coverage() -> Result<()> {

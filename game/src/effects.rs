@@ -12,9 +12,22 @@ use ok_soulcalibur2_converter::{archive::sections, model::Model, texture};
 use std::path::Path;
 
 const SIZE: usize = 512;
+/// The particles of a picture, as triangles of [`pictures`].
+#[derive(Default)]
+pub struct Sparks {
+    pub vertices: Vec<Vertex>,
+}
+/// A blow as its sparks show it.
+#[derive(Clone, Copy)]
+pub struct Blow {
+    pub damage: i32,
+    pub guarded: bool,
+    pub deflected: bool,
+    pub age: u8,
+}
 pub struct Effects {
     atlas: SdkMaterial,
-    vertices: Vec<Vertex>,
+    sparks: Sparks,
     /// Contact locations in normalized screen space for the Practice readout.
     pub marks: [Option<Vec2>; 2],
 }
@@ -44,29 +57,93 @@ fn anchor(hit: &Impact, model: &Model) -> Result<Vec3> {
     Ok(p + hit.toward_attacker * if hit.guarded { 0.32 } else { 0.17 })
 }
 
+/// The disc's shared effects bank on one sheet, `SIZE` wide and high.
+pub fn pictures(root: &Path) -> Result<Vec<u8>> {
+    let bytes = record(root, 2, 0)?;
+    let bank = texture::textures(sections(&bytes).first().context("missing effect bank")?)?;
+    let mut atlas = vec![0; SIZE * SIZE * 4];
+    // Animated sparks on the left. Flares, soft glow, two streaks and
+    // the blue ring on the right. Leave a white texel for the trail.
+    for (id, x, y, size) in [(0, 0, 0, 256), (1, 0, 256, 128), (4, 256, 0, 128), (5, 384, 0, 128), (6, 256, 128, 128), (9, 384, 128, 128)] {
+        let t = bank.iter().find(|t| t.index == id).context("missing impact texture")?;
+        ensure!((t.w as usize, t.h as usize) == (size, size), "unexpected impact sheet dimensions");
+        for (dy, row) in t.decode().chunks_exact(size * 4).enumerate() {
+            let start = ((y + dy) * SIZE + x) * 4;
+            atlas[start..start + row.len()].copy_from_slice(row);
+        }
+    }
+    atlas[(SIZE * SIZE - 1) * 4..].fill(255);
+    Ok(atlas)
+}
+
 impl Effects {
     pub fn load(root: &Path) -> Result<Self> {
-        let bytes = record(root, 2, 0)?;
-        let bank = texture::textures(sections(&bytes).first().context("missing effect bank")?)?;
-        let mut atlas = vec![0; SIZE * SIZE * 4];
-        // Animated sparks on the left. Flares, soft glow, two streaks and
-        // the blue ring on the right. Leave a white texel for the trail.
-        for (id, x, y, size) in [(0, 0, 0, 256), (1, 0, 256, 128), (4, 256, 0, 128), (5, 384, 0, 128), (6, 256, 128, 128), (9, 384, 128, 128)] {
-            let t = bank.iter().find(|t| t.index == id).context("missing impact texture")?;
-            ensure!((t.w as usize, t.h as usize) == (size, size), "unexpected impact sheet dimensions");
-            for (dy, row) in t.decode().chunks_exact(size * 4).enumerate() {
-                let start = ((y + dy) * SIZE + x) * 4;
-                atlas[start..start + row.len()].copy_from_slice(row);
-            }
-        }
-        atlas[(SIZE * SIZE - 1) * 4..].fill(255);
-        Ok(Self { atlas: Sdk::default().material(SIZE as u32, SIZE as u32, &atlas), vertices: Vec::new(), marks: [None; 2] })
+        Ok(Self { atlas: Sdk::default().material(SIZE as u32, SIZE as u32, &pictures(root)?), sparks: Sparks::default(), marks: [None; 2] })
     }
     pub fn begin(&mut self) {
         self.marks = [None; 2];
-        self.vertices.clear();
+        self.sparks.vertices.clear();
     }
+    pub fn dust(&mut self, p: Vec3, tick: usize, cam: &Scene) {
+        self.sparks.dust(p, tick, cam.eye.into());
+    }
+    pub fn trail(&mut self, actor: &Actor, finished: usize) {
+        self.sparks.trail(actor, finished);
+    }
+    pub fn contact(&mut self, id: usize, hit: &Impact, body: &Model, cam: &mut Scene, aspect: f32) -> Result<()> {
+        let p = anchor(hit, body)?;
+        let clip = super::gpu::projection(cam, aspect) * p.extend(1.);
+        if clip.w <= 0. {
+            return Ok(());
+        }
+        if let Some(mark) = self.marks.get_mut(id) {
+            *mark = Some(Vec2::new(0.5, -0.5) * clip.truncate().truncate() / clip.w + Vec2::splat(0.5));
+        }
+        let blow = Blow { damage: hit.damage, guarded: hit.guarded, deflected: hit.deflected, age: hit.age };
+        if hit.age < 7 {
+            let origin = p + (Vec3::from(cam.eye) - p).normalize_or_zero() * 0.22;
+            // A landed kick lights both figures down to the boots. Blocks
+            // and deflections have a much more local blue or green flash.
+            let clash = hit.guarded || hit.deflected;
+            cam.flash_radius = cam.flash_radius.max(if clash { 1.28 } else { 2.8 });
+            let peak = if clash { 1.15 } else { 1.75 };
+            let light = blow.heat() * peak * (1. - f32::from(hit.age) / 7.) * blow.size();
+            let (color, pos) = cam.flash.map_or((light, origin), |(other, q)| ((Vec3::from(other) + light) * 0.5, (Vec3::from(q) + origin) * 0.5));
+            cam.flash = Some((color.to_array(), pos.to_array()));
+        }
+        self.sparks.contact(p, hit.toward_attacker, cam.eye.into(), blow);
+        Ok(())
+    }
+    pub fn aura(&mut self, actor: &Actor, body: &Model, cam: &mut Scene) -> Result<()> {
+        let light = self.sparks.aura(actor, body, cam.eye.into())?;
+        if let Some((heat, gathering, at)) = light.filter(|_| cam.flash.is_none()) {
+            // Gathering lights both fighters, the kept charge its bearer's arms.
+            cam.flash_radius = if gathering { 5. } else { 1.1 };
+            cam.flash = Some(((heat * if gathering { 1.8 } else { 1.1 }).to_array(), at.to_array()));
+        }
+        Ok(())
+    }
+    pub fn sparks(&self) -> Option<(u32, Vec<u8>)> {
+        (!self.sparks.vertices.is_empty()).then(|| (self.atlas.id(), bytemuck::cast_slice(&self.sparks.vertices).to_vec()))
+    }
+}
 
+impl Blow {
+    fn heat(self) -> Vec3 {
+        if self.deflected {
+            Vec3::new(0.1, 1., 0.42)
+        } else if self.guarded {
+            Vec3::new(0.32, 0.66, 1.)
+        } else {
+            Vec3::new(1., 0.83, 0.06)
+        }
+    }
+    fn size(self) -> f32 {
+        0.8 + (self.damage as f32 / 65.).min(0.6)
+    }
+}
+
+impl Sparks {
     fn sprite(&mut self, center: Vec3, x: Vec3, y: Vec3, rect: [usize; 4], color: Vec4) {
         let [u, v, w, h] = rect;
         let a = Vec2::new(u as f32 + 0.5, v as f32 + 0.5) / SIZE as f32;
@@ -78,43 +155,19 @@ impl Effects {
         self.vertices.extend([tl, bl, tr, tr, bl, br]);
     }
 
-    pub fn contact(&mut self, id: usize, hit: &Impact, body: &Model, cam: &mut Scene, aspect: f32) -> Result<()> {
-        let p = anchor(hit, body)?;
-        let clip = super::gpu::projection(cam, aspect) * p.extend(1.);
-        if clip.w <= 0. {
-            return Ok(());
-        }
-        if let Some(mark) = self.marks.get_mut(id) {
-            *mark = Some(Vec2::new(0.5, -0.5) * clip.truncate().truncate() / clip.w + Vec2::splat(0.5));
-        }
+    /// A blow that met at `p`, its giver toward `toward_attacker`.
+    pub fn contact(&mut self, p: Vec3, toward_attacker: Vec3, eye: Vec3, hit: Blow) {
         if hit.age >= 15 {
-            return Ok(());
+            return;
         }
-        let eye = (Vec3::from(cam.eye) - p).normalize_or_zero();
+        let eye = (eye - p).normalize_or_zero();
         let right = Vec3::Y.cross(eye).normalize_or_zero();
         let up = eye.cross(right);
         let origin = p + eye * 0.22;
-        let age = hit.age as f32;
+        let age = f32::from(hit.age);
         let fade = (1. - age / 15.).powi(2);
-        let heat = if hit.deflected {
-            Vec3::new(0.1, 1., 0.42)
-        } else if hit.guarded {
-            Vec3::new(0.32, 0.66, 1.)
-        } else {
-            Vec3::new(1., 0.83, 0.06)
-        };
-        let size = 0.8 + (hit.damage as f32 / 65.).min(0.6);
-        if hit.age < 7 {
-            // A landed kick lights both figures down to the boots. Blocks
-            // and deflections have a much more local blue or green flash.
-            let clash = hit.guarded || hit.deflected;
-            cam.flash_radius = cam.flash_radius.max(if clash { 1.28 } else { 2.8 });
-            let peak = if clash { 1.15 } else { 1.75 };
-            let strength = peak * (1. - age / 7.) * size;
-            let light = heat * strength;
-            let (color, pos) = cam.flash.map_or((light, origin), |(other, q)| ((Vec3::from(other) + light) * 0.5, (Vec3::from(q) + origin) * 0.5));
-            cam.flash = Some((color.to_array(), pos.to_array()));
-        }
+        let heat = hit.heat();
+        let size = hit.size();
         let (sin, cos) = (0.6 + age * 0.08).sin_cos();
         let radius = (0.28 + age * 0.021) * size;
         let flare = if hit.guarded { [384, 128, 128, 128] } else { [256, 0, 128, 128] };
@@ -130,7 +183,7 @@ impl Effects {
         }
         // Stretched sparks travel away from contact, with the longer rays
         // carrying momentum in the direction of the incoming strike.
-        let forward = -hit.toward_attacker.dot(right);
+        let forward = -toward_attacker.dot(right);
         for i in 0..10 {
             let phase = i as f32 * 2.4 + hit.damage as f32 * 0.1;
             let (s, c) = phase.sin_cos();
@@ -143,10 +196,9 @@ impl Effects {
                 self.sprite(point, right * 0.061, up * 0.061, [cell % 4 * 32, 256 + cell / 4 * 32, 32, 32], Vec4::ONE);
             }
         }
-        Ok(())
     }
-    pub fn dust(&mut self, p: Vec3, tick: usize, cam: &Scene) {
-        let axis = Vec3::Y.cross(Vec3::from(cam.eye) - p).normalize_or_zero();
+    pub fn dust(&mut self, p: Vec3, tick: usize, eye: Vec3) {
+        let axis = Vec3::Y.cross(eye - p).normalize_or_zero();
         let t = tick as f32 / 16.;
         for i in 0..8 {
             let angle = i as f32 * 2.4;
@@ -156,9 +208,9 @@ impl Effects {
             self.sprite(pt, axis * w, Vec3::Y * w * 0.55, [384, 0, 128, 128], Vec4::new(0.77, 0.68, 0.53, 0.27 * (1. - t).powi(2)));
         }
     }
-    /// Soul Charge: the glow climbs from the feet to the arms and the weapon.
-    pub fn aura(&mut self, actor: &Actor, body: &Model, cam: &mut Scene) -> Result<()> {
-        let Some((stage, gathering)) = actor.aura() else { return Ok(()) };
+    /// Soul Charge: the glow climbs from the feet to the arms and the weapon. Its light, whether it is gathering, and where.
+    pub fn aura(&mut self, actor: &Actor, body: &Model, eye: Vec3) -> Result<Option<(Vec3, bool, Vec3)>> {
+        let Some((stage, gathering)) = actor.aura() else { return Ok(None) };
         let heat = [Vec3::new(0.8, 1., 0.1), Vec3::new(0.1, 1., 0.45), Vec3::new(0.15, 0.4, 1.)][usize::from(stage) - 1];
         let bones = actor.pose().matrices(body, actor.world())?;
         let joint = |i: usize| bones.get(i).map(|m| m.w_axis.truncate());
@@ -167,7 +219,7 @@ impl Effects {
             (true, 2) => &[[13, 14], [17, 18], [14, 15], [18, 19], [12, 1], [5, 6], [9, 10]],
             _ => &[[5, 6], [9, 10], [6, 7], [10, 11]],
         };
-        let toward = (Vec3::from(cam.eye) - actor.position).normalize_or_zero();
+        let toward = (eye - actor.position).normalize_or_zero();
         let right = Vec3::Y.cross(toward).normalize_or_zero();
         let up = toward.cross(right);
         let beat = 0.85 + 0.15 * (actor.frame as f32 * 0.7).sin();
@@ -185,12 +237,7 @@ impl Effects {
             self.sprite(middle, across, along, [384, 0, 128, 128], heat.lerp(Vec3::ONE, 0.5).extend(0.9));
             self.sprite(middle, across * 0.4, along * 1.1, [384, 0, 128, 128], Vec4::new(0.8, 0.9, 1., 0.8));
         }
-        if cam.flash.is_none() {
-            // Gathering lights both fighters, the kept charge its bearer's arms.
-            cam.flash_radius = if gathering { 5. } else { 1.1 };
-            cam.flash = Some(((heat * if gathering { 1.8 } else { 1.1 }).to_array(), (joint(1).unwrap_or(actor.position + Vec3::Y) + toward * 0.3).to_array()));
-        }
-        Ok(())
+        Ok(Some((heat, gathering, joint(1).unwrap_or(actor.position + Vec3::Y) + toward * 0.3)))
     }
     pub fn trail(&mut self, actor: &Actor, finished: usize) {
         let mut prev = None;
@@ -209,8 +256,5 @@ impl Effects {
             }
             prev = Some((a, b, grip, edge));
         }
-    }
-    pub fn sparks(&self) -> Option<(u32, Vec<u8>)> {
-        (!self.vertices.is_empty()).then(|| (self.atlas.id(), bytemuck::cast_slice(&self.vertices).to_vec()))
     }
 }
