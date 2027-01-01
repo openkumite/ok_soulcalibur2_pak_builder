@@ -363,6 +363,10 @@ impl<G: Gpu> Player<G> {
     pub fn guest_voice(&self, guest: &crate::rules::guest::Guest, phase: ok_pak_common::versus::Phase) -> Option<std::sync::Arc<[f32]>> {
         self.guest_voices.as_ref()?.guest(guest, phase)
     }
+    /// How far the mouth is open from now on, 0 to 1.
+    pub fn speak(&mut self, open: f32) {
+        self.speech = open;
+    }
     pub fn prepare_guest(&mut self, r: &G, guest: &crate::rules::guest::Guest, paired: Option<&[Mat4]>) -> Result<()> {
         self.pose(r, &guest.actor, &[], Source::Guest(guest.tick, paired))?;
         Ok(())
@@ -439,7 +443,7 @@ impl<G: Gpu> Player<G> {
         }
         let pain = if cut.is_none() && actor.action == Action::Hurt { 1. - (actor.frame as f32 / 15.).min(1.) } else { 0. };
         let tick = cut.map_or(clock.1, |c| c.tick);
-        super::expression::apply(&self.body.model.joints, &mut matrices, tick + actor.slot * 47, if cut.is_some() { self.speech } else { 0. }, pain);
+        super::expression::apply(&self.body.model.joints, &mut matrices, tick + actor.slot * 47, if cut.is_some() || local.is_none() { self.speech } else { 0. }, pain);
         self.correctives.pose(&mut matrices);
         self.skirt.pose(&mut matrices);
         ground.y = light::surface(floor, ground).map_or(ground.y, |(y, _)| y);
