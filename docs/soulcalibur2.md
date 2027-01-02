@@ -204,7 +204,7 @@ Mode Select → **4 Players** has 2 vs 2 and a free-for-all at this computer, an
 - **At this computer**: one to four players, each with a pad (two can share the keyboard). The computer plays the seats nobody takes, at the level you set.
 - **Online**: one player hosts a room and gives its code to the others, who choose Join a Room and type it. Each computer plays one seat. All need the same disc’s files, the same version of the game and the same [matchbox](https://github.com/johanhelsing/matchbox) server, set in the Server row. There is no public server: run `matchbox_server` on a computer all of you can reach.
 - **At the table** the directions choose a fighter, the first attack button moves to the next seat (in 2 vs 2 the first two seats are a team), Kick is Ready and Back leaves. The match starts when everyone is ready, in an arena drawn by lot.
-- **The rules** are the game’s own. Everyone faces the nearest enemy and only strikes that one; partners cannot hurt each other. Whoever is out of life or out of the ring is out of the round, the last team standing wins it, and two rounds win the match. When the time is up the most life wins.
+- **The rules** are the game’s own. Everyone faces the nearest enemy and only strikes that one. TARGET (R3 on a gamepad, Tab or O on the keyboard, a button of its own on a touch screen) turns to the next enemy and stays on it until it is out of the round or TARGET is pressed again; "TARGET" in your colour shows over its head. Partners cannot hurt each other. Whoever is out of life or out of the ring is out of the round, the last team standing wins it, and two rounds win the match. When the time is up the most life wins.
 
 These matches count in no records and earn no gold.
 
