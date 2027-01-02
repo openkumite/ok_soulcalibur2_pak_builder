@@ -446,6 +446,9 @@ impl Play {
         if self.mode == Mode::WeaponMaster {
             self.campaign.configure(&mut fight, self.cpu_level == 0);
         }
+        if fight.target_wins == 1 && !fight.training {
+            fight.brought = Some(fight.actors.each_ref().map(|a| a.life));
+        }
         Ok(fight)
     }
     fn start(&mut self, r: &Sdk) -> Result<()> {
@@ -970,7 +973,7 @@ pub fn assets_hash(root: &Path, key: &str, stage: Option<usize>, fighters: &[usi
     // Game revisions can share a Cargo version. Mix the simulation
     // revision into Versus, spectator and Cross-fight sessions so older
     // combat rules cannot enter the same match.
-    add(b"sc2-combat-v11");
+    add(b"sc2-combat-v12");
     add(key.as_bytes());
     if let Some(stage) = stage {
         add(&data::record(root, 3, if stage == 398 { 370 } else { stage })?);
@@ -1452,6 +1455,11 @@ mod mode_tests {
         assert!(g.choose(0, Key::Start));
         load(&mut g)?;
         assert_eq!(g.fight.as_ref().unwrap().actors[0].life, 100);
+        // (a draw gives nothing back)
+        let mut again = g.fight.clone().unwrap();
+        again.actors[0].life = 7;
+        again.reset();
+        assert_eq!(again.actors.each_ref().map(|a| a.life), g.fight.as_ref().unwrap().actors.each_ref().map(|a| a.life));
         result(&mut g, 1, 50);
         assert!(!g.next_bout());
         assert!(g.campaign.run.is_none() && !g.campaign.profile.done(5));
