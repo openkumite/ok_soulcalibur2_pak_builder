@@ -83,6 +83,8 @@ pub(super) struct Reactions {
 /// The falls' clips hold the flight up to this frame, and the landing after it.
 /// How near to the floor a joint comes.
 const CLEAR: f32 = 0.03;
+/// The first of the four recoveries from a clash.
+const CLASH: usize = 504;
 const TOUCHDOWN: usize = 55;
 fn lands(id: usize) -> bool {
     matches!(id, 270 | 272 | 274 | 276)
@@ -153,6 +155,10 @@ impl Reactions {
             ROLL + TURNED + 1,
             ROLL + TURNED + 2,
             ROLL + TURNED + 3,
+            CLASH,
+            CLASH + 1,
+            CLASH + 2,
+            CLASH + 3,
         ] {
             register(id)?;
         }
@@ -593,6 +599,11 @@ impl Actor {
         }
         self.set(Action::Idle);
         false
+    }
+    /// Thrown back by a like blow: each family of blows has a recovery from a weak one and from a strong one.
+    pub(super) fn recoil(&mut self, second: bool, strong: bool) {
+        self.set(Action::Hurt);
+        self.response = ResponseState { row: Some(CLASH + usize::from(second) + 2 * usize::from(strong)), ..Default::default() };
     }
     pub(super) fn foreign_hit(&mut self, down: bool) {
         self.set(Action::Hurt);

@@ -90,7 +90,7 @@ The CPU does not charge. The glow is drawn after films of the US game, and the o
 
 ### Attacks that deflect by themselves
 
-22 attacks and stances of ten styles turn blows away for some frames, as their scripts say: with Xianghua, Raphael and Talim some turn vertical blows, with Sophitia, Ivy, Nightmare and Cassandra horizontal ones, and Astaroth and Berserker turn any high or mid blow. The attack goes on and the opponent is thrown off. Raphael's stances only let the blow pass. Two blows of the same direction that land in the same tick clash: neither fighter is hurt. How far both are pushed is taken from the Guard Impact and is provisional. In the original the stronger blow comes out of a clash better; here both come out alike. The stances of Voldo and Yoshimitsu that let blows pass are missing.
+22 attacks and stances of ten styles turn blows away for some frames, as their scripts say: with Xianghua, Raphael and Talim some turn vertical blows, with Sophitia, Ivy, Nightmare and Cassandra horizontal ones, and Astaroth and Berserker turn any high or mid blow. The attack goes on and the opponent is thrown off. Raphael's stances only let the blow pass. Two blows of the same direction that land in the same tick clash: neither fighter is hurt. Each then plays one of four recoveries, which the styles' scripts choose by the family of the blows and by how strong the opponent's was (up to 3, or from 4 on, a charge included). After vertical blows the one that met the stronger swing is free 15 ticks later; after the other family both are free at about the same time. The stances of Voldo and Yoshimitsu that let blows pass are missing.
 
 ### Hit reactions and throws
 
