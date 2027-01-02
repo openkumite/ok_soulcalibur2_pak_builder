@@ -122,7 +122,7 @@ pub(super) struct Throw {
     pub(super) release: Option<super::routes::Link>,
     pub(super) mask: u32,
     pub active: RangeInclusive<usize>,
-    pair: [Animation; 2],
+    pub(super) pair: [Animation; 2],
     damage: Vec<(usize, i32)>,
 }
 
@@ -455,6 +455,8 @@ pub(super) struct Pair {
     origin: Vec3,
     tick: usize,
     total: i32,
+    /// How far each of the two was from its place when the clips took hold.
+    apart: [Vec3; 2],
 }
 impl Pair {
     // Pick a route from the attacker's existing RNG state, which is stable
@@ -486,6 +488,8 @@ impl Pair {
         (self.attacker, self.kind, self.escape, self.yaw.to_bits(), self.origin.to_array().map(f32::to_bits), self.tick, self.total, self.follow.clone())
     }
 }
+/// The two are in their places after so many ticks of a throw.
+pub(super) const HOLD_TICKS: usize = 6;
 const BREAK_TICKS: usize = 7;
 impl Fight {
     /// Normalized time in the paired clips. Keep the lens and turn
@@ -575,14 +579,31 @@ impl Fight {
             self.actors[i].yaw + std::f32::consts::PI
         };
         let origin = self.actors[i].position - Quat::from_rotation_y(yaw) * Vec3::new(root.x, 0., root.z);
+        let was = self.actors.each_ref().map(|p| (p.position, p.yaw));
         self.actors[i].set(Action::Throwing);
         self.actors[1 - i].set(Action::Thrown);
         for actor in &mut self.actors {
             actor.queue = None;
             actor.swing.clear();
         }
-        self.pair = Some(Pair { follow: Follow::default(), attacker: i, kind, escape, yaw, origin, tick: 0, total });
+        self.pair = Some(Pair { follow: Follow::default(), attacker: i, kind, escape, yaw, origin, tick: 0, total, apart: [Vec3::ZERO; 2] });
+        self.take_hold(was);
         self.advance_pair(Default::default());
+    }
+    /// The clips take the two from where they stand to their own places in a few ticks.
+    fn take_hold(&mut self, was: [(Vec3, f32); 2]) {
+        let Some(pair) = &mut self.pair else { return };
+        let throw = &self.actors[pair.attacker].style.throws[pair.kind];
+        for n in 0..2 {
+            let root = throw.pair[n ^ pair.attacker].sample(0).pose.root;
+            pair.apart[n] = (was[n].0 - pair.origin - Quat::from_rotation_y(pair.yaw) * Vec3::new(root.x, 0., root.z)).with_y(0.);
+        }
+        let yaw = pair.yaw;
+        for (p, (_, old)) in self.actors.iter_mut().zip(was) {
+            if let Some(prev) = &mut p.prev {
+                prev.pose.yaw = (prev.pose.yaw + old - yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            }
+        }
     }
     fn break_hold(&mut self) {
         self.pair = None;
@@ -613,7 +634,14 @@ impl Fight {
             pair.escape = 0;
             pair.kind = next;
             pair.follow = Follow { buttons: input[i].buttons, ..Default::default() };
+            let was = self.actors.each_ref().map(|p| (p.position, p.yaw));
+            for p in &mut self.actors {
+                p.prev = Some(p.pose());
+            }
+            self.take_hold(was);
         }
+        let Some(pair) = &mut self.pair else { return };
+        let throws = &self.actors[i].style.throws;
         let tick = pair.tick;
         let throw = &throws[pair.kind];
         if tick >= throw.pair[0].ticks && tick >= throw.pair[1].ticks {
@@ -661,8 +689,14 @@ impl Fight {
         }
         for (n, frame) in frames.into_iter().enumerate() {
             let actor = &mut self.actors[i ^ n];
-            actor.position = pos[n];
-            actor.elevation = self.arena.height(pos[n]).unwrap_or(actor.elevation);
+            let left = 1. - ((tick + 1) as f32 / HOLD_TICKS as f32).min(1.);
+            let mut at = pos[n] + pair.apart[i ^ n] * left;
+            // (a wall or an edge between the two places is no way)
+            if left > 0. && !self.arena.external() && self.arena.constrain(pos[n], &mut at).is_none() {
+                at = pos[n];
+            }
+            actor.position = at;
+            actor.elevation = self.arena.height(at).unwrap_or(actor.elevation);
             actor.yaw = pair.yaw;
             actor.frame = tick;
             actor.paired = Some(frame);
@@ -1232,7 +1266,7 @@ mod tests {
                 let throw = &f.actors[0].style.throws[kind];
                 let damage = throw.damage.iter().map(|p| p.1).sum::<i32>();
                 let duration = throw.pair[0].ticks.max(throw.pair[1].ticks);
-                f.pair = Some(Pair { follow: Follow::default(), attacker: 0, kind, escape: 0, yaw: 0., origin: Vec3::ZERO, tick: 0, total: 0 });
+                f.pair = Some(Pair { follow: Follow::default(), attacker: 0, kind, escape: 0, yaw: 0., origin: Vec3::ZERO, tick: 0, total: 0, apart: [Vec3::ZERO; 2] });
                 for _ in 0..=duration {
                     f.advance_pair(Default::default());
                     assert!(f.actors.iter().all(|p| p.position.is_finite() && p.pose().pose.root.is_finite()));

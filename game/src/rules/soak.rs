@@ -161,7 +161,8 @@ fn soak(way: impl Fn(usize) -> Box<dyn FnMut(&mut Fight, usize) -> [Pad; 2]> + S
             "no pose" | "not finite" | "round never ends" => 0.,
             w if w.starts_with("held in") => 0.,
             w if w.starts_with("under the floor") => 0.35,
-            w if w.starts_with("leaps") => 1.5,
+            w if w.starts_with("leaps") && w.contains("> Thrown") && !w.starts_with("leaps Thrown") => 0.45,
+            w if w.starts_with("leaps") => 1.,
             _ => f32::MAX,
         };
         assert!(*size <= limit, "{what}: {size:.2}: {at}");

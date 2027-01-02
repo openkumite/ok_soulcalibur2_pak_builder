@@ -212,7 +212,10 @@ impl Actor {
     }
     fn pose_at(&self, tick: usize) -> Frame {
         if let Some(frame) = &self.paired {
-            return frame.clone();
+            return match &self.prev {
+                Some(prev) if tick < grapple::HOLD_TICKS => prev.blend(frame, (tick + 1) as f32 / grapple::HOLD_TICKS as f32),
+                _ => frame.clone(),
+            };
         }
         let clip = self.clip();
         let mut f =
@@ -240,8 +243,10 @@ impl Actor {
             let low = sunk(&mixed);
             if low < 0. {
                 // (but who gets up has the hips no higher than either)
-                let top = if self.action == Action::GetUp { prev.pose.root.y.max(f.pose.root.y).max(mixed.pose.root.y) } else { f32::MAX };
-                mixed.pose.root.y = (mixed.pose.root.y + (sunk(prev).min(sunk(&f)) - low).max(0.)).min(top);
+                let rises = self.action == Action::GetUp;
+                let top = if rises { prev.pose.root.y.max(f.pose.root.y).max(mixed.pose.root.y) } else { f32::MAX };
+                let may = if rises { 0. } else { sunk(prev).min(sunk(&f)) };
+                mixed.pose.root.y = (mixed.pose.root.y + (may - low).max(0.)).min(top);
             }
             mixed
         } else {
