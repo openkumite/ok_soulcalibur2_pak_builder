@@ -307,7 +307,9 @@ impl Play {
         let game = if let Ok(picks) = <[usize; SEATS]>::try_from(slots.as_slice()) {
             let rule = if t.mode == Mode::Teams { Rule::Teams } else { Rule::Free };
             let cpu = std::array::from_fn(|i| party.demo || t.seats[i].owner.is_none());
-            Game::Four(Box::new(Melee::new(&self.root, picks, stage, rule, cpu, PROFILES[t.level])?))
+            let mut melee = Melee::new(&self.root, picks, stage, rule, cpu, PROFILES[t.level])?;
+            melee.chance(t.playing.unwrap_or_default());
+            Game::Four(Box::new(melee))
         } else {
             let mut fight = Fight::on_stage(&self.root, [slots[0], slots[1]], stage)?;
             (fight.call, fight.opening) = (true, rules::CALL);

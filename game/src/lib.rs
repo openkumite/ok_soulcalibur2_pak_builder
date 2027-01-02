@@ -434,6 +434,9 @@ impl Play {
         let chosen = if self.live() { &menu::Settings::default() } else { &self.settings };
         let level = PROFILES[if fight.training { self.training.setup.level } else { chosen.level(self.mode, self.variant) }];
         fight.cpu_profile(self.cpu_level.checked_sub(1).unwrap_or(level + self.series.cleared.min(5) as usize));
+        if !self.live() {
+            fight.chance((kumite_sdk::random() >> 32) as u32);
+        }
         if self.mode != Mode::WeaponMaster {
             (fight.target_wins, fight.life, fight.limit) = chosen.rules(self.mode, self.variant);
         }

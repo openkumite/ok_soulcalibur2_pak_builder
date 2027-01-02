@@ -237,8 +237,8 @@ fn has_footing(actor: &Actor, target: &Actor, arena: &super::arena::Arena, strik
 }
 
 impl Brain {
-    pub(super) fn new(owner: usize, seat: usize, round: u8) -> Self {
-        Self { seed: 0x534332 ^ (owner as u32 * 397) ^ ((seat as u32) << 16) ^ u32::from(round), ..Default::default() }
+    pub(super) fn new(owner: usize, seat: usize, round: u8, chance: u32) -> Self {
+        Self { seed: chance ^ 0x534332 ^ (owner as u32 * 397) ^ ((seat as u32) << 16) ^ u32::from(round), ..Default::default() }
     }
     fn next(&mut self) -> u32 {
         self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -392,10 +392,12 @@ impl Brain {
 pub(super) struct Opponents {
     pub profile: usize,
     pub brains: [Brain; 2],
+    /// Makes one match differ from another.
+    chance: u32,
 }
 impl Default for Opponents {
     fn default() -> Self {
-        Self { profile: 4, brains: Default::default() }
+        Self { profile: 4, brains: Default::default(), chance: 0 }
     }
 }
 
@@ -404,9 +406,15 @@ impl Fight {
     pub fn cpu_profile(&mut self, profile: usize) {
         self.opponents.profile = profile.min(PROFILES - 1);
     }
+    /// Lets the computer play this match unlike the last. Not for two apart, unless both give the same.
+    pub fn chance(&mut self, seed: u32) {
+        self.opponents.chance = seed;
+        self.reset_cpu();
+    }
     pub(super) fn reset_cpu(&mut self) {
+        let chance = self.opponents.chance;
         for (i, b) in self.opponents.brains.iter_mut().enumerate() {
-            *b = Brain::new(self.actors[i].style.owner, i, self.round);
+            *b = Brain::new(self.actors[i].style.owner, i, self.round, chance);
         }
     }
     pub fn cpu(&mut self, i: usize) -> Pad {

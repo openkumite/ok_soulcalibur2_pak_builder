@@ -16,6 +16,8 @@ mod movement;
 pub mod practice;
 mod reaction;
 mod routes;
+#[cfg(test)]
+mod soak;
 use commands::{Input, GUARD};
 use data::Level;
 pub mod arena;
@@ -126,6 +128,8 @@ pub struct Actor {
     input: Input,
     follow: Option<routes::Link>,
     stance_follow: Option<routes::Link>,
+    /// The frame a motion was entered on, which blends from there.
+    entered: usize,
     queue: Option<BufferedAttack>,
     charge: charge::Charge,
     charge_broken: bool,
@@ -170,6 +174,7 @@ impl Actor {
             input: Input::default(),
             follow: None,
             stance_follow: None,
+            entered: 0,
             queue: None,
             charge: Default::default(),
             charge_broken: false,
@@ -221,17 +226,30 @@ impl Actor {
         }
         if self.response.height > 0. {
             f.pose.root.y = self.response.height;
+            self.fold(&mut f);
         }
-        let blend = if self.action == Action::Recover { 14 } else { 5 };
+        // (a leap cut short still has to come down)
+        let high = |prev: &Frame| self.action == Action::Hurt && self.response.row.is_none() && prev.pose.root.y > 1.25;
+        let blend = if self.action == Action::Recover || self.prev.as_ref().is_some_and(high) { 14 } else { 5 };
         if let Some(prev) = &self.prev
-            && tick < blend
+            && let Some(age) = tick.checked_sub(self.entered).filter(|&age| age < blend)
         {
-            prev.blend(&f, (tick + 1) as f32 / blend as f32)
+            let mut mixed = prev.blend(&f, (age + 1) as f32 / blend as f32);
+            // (half way between two poses a leg can point through the floor neither touches)
+            let sunk = |f: &Frame| f.lowest(&self.style.rig).min(0.);
+            let low = sunk(&mixed);
+            if low < 0. {
+                // (but who gets up has the hips no higher than either)
+                let top = if self.action == Action::GetUp { prev.pose.root.y.max(f.pose.root.y).max(mixed.pose.root.y) } else { f32::MAX };
+                mixed.pose.root.y = (mixed.pose.root.y + (sunk(prev).min(sunk(&f)) - low).max(0.)).min(top);
+            }
+            mixed
         } else {
             f
         }
     }
     fn set(&mut self, action: Action) {
+        self.entered = 0;
         if self.action == action {
             return;
         }
@@ -248,6 +266,21 @@ impl Actor {
         }
         self.swing.clear();
         self.landed = false;
+    }
+    /// The heading has changed at once; the body follows within the blend.
+    fn turned_from(&mut self, (yaw, action): (f32, Action)) {
+        use std::f32::consts::{PI, TAU};
+        let turn = (yaw - self.yaw + PI).rem_euclid(TAU) - PI;
+        if self.action == action {
+            if turn.abs() > 0.6 {
+                let mut prev = self.pose();
+                prev.pose.yaw += turn;
+                self.prev = Some(prev);
+                self.entered = self.frame;
+            }
+        } else if let Some(prev) = &mut self.prev {
+            prev.pose.yaw += turn;
+        }
     }
     fn sample_swing(&mut self) {
         if let Action::Strike(i) = self.action {
@@ -427,6 +460,10 @@ impl Actor {
                     self.face(direction);
                 }
                 self.frame = self.clip().clock.elapsed(at).min(self.style.strikes[dest].duration - 1);
+                // (the same motion simply goes on)
+                if !link.carry {
+                    self.entered = self.frame;
+                }
             }
         } else if let Action::Strike(i) = self.action
             && self.frame >= self.style.strikes[i].duration
@@ -456,6 +493,7 @@ impl Actor {
             _ => false,
         };
         if !locked {
+            let before = (self.yaw, self.action);
             let facing = Quat::from_rotation_y(-self.yaw) * direction;
             // A strike buffered during a pass must turn through its motion.
             // Snapping the heading first would play an ordinary front attack.
@@ -484,6 +522,7 @@ impl Actor {
                 Action::Strike(floor.map_or(q.attack, |m| m.attack))
             } else {
                 self.locomotion(direction, screen, distance);
+                self.turned_from(before);
                 return;
             };
             if matches!(next, Action::Strike(_)) && next == self.action {
@@ -491,6 +530,7 @@ impl Actor {
                 self.landed = false;
             }
             self.set(next);
+            self.turned_from(before);
             // A direction pressed with the opening chord is already
             // released on the next tick in a one-frame Practice input.
             if let Action::Strike(i) = next {
@@ -640,6 +680,17 @@ impl Fight {
             reaches: [true; 2],
         }
     }
+    pub fn sight(&self, from: Vec3, to: Vec3) -> f32 {
+        self.arena.sight(from, to)
+    }
+    /// How far walls reach into the picture, as `Arena::hidden` says.
+    pub fn hidden(&self, target: Vec3, side: Vec3, distance: f32, fighters: &[Vec3], room: f32) -> f32 {
+        self.arena.hidden(target, side, distance, fighters, room)
+    }
+    /// How far to turn the camera about `target` for no wall to hide a fighter.
+    pub fn swing(&self, target: Vec3, side: Vec3, distance: f32, fighters: &[Vec3]) -> f32 {
+        self.arena.swing(target, side, distance, fighters)
+    }
     /// `to`, unless a wall is between it and `from`.
     pub fn before_wall(&self, from: Vec3, mut to: Vec3) -> Vec3 {
         self.arena.constrain(from, &mut to);
@@ -699,6 +750,8 @@ impl Fight {
             p.response = Default::default();
             p.prev = None;
             p.swing.clear();
+            p.charge = Default::default();
+            p.charge_broken = false;
             p.input = Input::default();
             p.travel = Default::default();
             p.follow = None;

@@ -62,6 +62,39 @@ fn half(bytes: &[u8], i: usize) -> usize {
     u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize
 }
 
+/// The frames a program holds its fighter in the air for: a flag it raises
+/// at the start or on a frame, and lowers on a later one. Some leaps only
+/// raise `LEAP`; how high those go tells their motion.
+pub(super) fn aloft(code: &[u8], flag: u8) -> Option<std::ops::Range<usize>> {
+    let entry = (code.len() > 12 && code[3..10] == [0x8b, 0, 0x10, 0xa5, 1, 1, 0x28]).then(|| half(code, 10));
+    // (the frame whose branch holds the call)
+    let when = |call: usize| {
+        if entry.is_some_and(|end| call < end) {
+            return Some(0);
+        }
+        (0..call).rev().find_map(|at| {
+            let w = code.get(at..at + 15)?;
+            let frame = match w[3] {
+                0x89 => half(w, 4),
+                // (the first frame there is)
+                0x8b if w[4..6] == [0x74, 0] => 0,
+                _ => return None,
+            };
+            let once = w[6..10] == [0xa5, 1, 2, 0x28] && half(w, 10) > call;
+            let from = matches!(w[6], 0x89 | 0x8b) && w[9..13] == [0xa5, 1, 3, 0x28] && half(w, 13) > call;
+            (w[..3] == [0x8b, 0, 8] && (once || from)).then_some(frame)
+        })
+    };
+    let calls = |flag: u8, op: u8| code.windows(6).enumerate().filter(move |(_, w)| *w == [0x8b, 0, flag, 0x25, op, 1]).filter_map(|(at, _)| when(at));
+    let start = calls(flag, 9).min()?;
+    // (who lies is not in the air either)
+    let end = calls(flag, 10).chain(calls(PRONE, 9)).filter(|&t| t > start).min()?;
+    (end < 300).then_some(start..end)
+}
+pub(super) const AIR: u8 = 0x31;
+pub(super) const LEAP: u8 = 4;
+const PRONE: u8 = 3;
+
 // A fixed simulation tick can cover a fraction of a motion frame. Build
 // the conversion once, so contact, recovery, pose and link windows use the
 // same clock. Past the last speed change the rate is one frame per tick.

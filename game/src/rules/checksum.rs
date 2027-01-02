@@ -20,7 +20,20 @@ impl Hasher for Digest {
 }
 impl Actor {
     fn digest(&self, mut h: &mut Digest) {
-        (self.slot, self.style.owner, self.action, self.frame, self.life, self.landed, &self.input, self.follow, self.stance_follow, self.queue, (self.charge, self.charge_broken, self.owed))
+        (
+            self.slot,
+            self.style.owner,
+            self.action,
+            self.frame,
+            self.life,
+            self.landed,
+            &self.input,
+            self.follow,
+            self.stance_follow,
+            self.entered,
+            self.queue,
+            (self.charge, self.charge_broken, self.owed),
+        )
             .hash(&mut h);
         (self.position.to_array().map(f32::to_bits), self.elevation.to_bits(), self.yaw.to_bits(), self.fall_distance.to_bits()).hash(&mut h);
         self.travel.hash(&mut h);
