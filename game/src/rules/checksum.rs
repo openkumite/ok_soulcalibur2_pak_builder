@@ -32,7 +32,7 @@ impl Actor {
             self.stance_follow,
             self.entered,
             self.queue,
-            (self.charge, self.charge_broken, self.owed),
+            (self.charge, self.charge_broken, self.owed, self.taunts),
         )
             .hash(&mut h);
         (self.position.to_array().map(f32::to_bits), self.elevation.to_bits(), self.yaw.to_bits(), self.fall_distance.to_bits()).hash(&mut h);

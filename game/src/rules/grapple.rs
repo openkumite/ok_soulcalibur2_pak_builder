@@ -124,6 +124,8 @@ pub(super) struct Throw {
     pub active: RangeInclusive<usize>,
     pub(super) pair: [Animation; 2],
     damage: Vec<(usize, i32)>,
+    /// The next taunts are special ones.
+    pub(super) earns_taunts: bool,
 }
 
 // Common A+G and B+G programs test the victim's facing (query 0x2a)
@@ -271,7 +273,9 @@ impl Throw {
             };
             let reach = load(half(moves, start * 96)?)?;
             ensure!(!active.is_empty() && *active.end() < reach.ticks, "invalid grab window");
-            Ok(Self { release: None, low: half(contact, 50)? == 0x82, row, chains: Vec::new(), start, reach, mask, active, pair, damage, keys, escape, floor, capture: None })
+            // (the counter of special taunts is set to three)
+            let earns_taunts = scripts.get(row)?.windows(6).any(|w| w == [0x89, 0, 3, 0x19, 0, 0x20]);
+            Ok(Self { earns_taunts, release: None, low: half(contact, 50)? == 0x82, row, chains: Vec::new(), start, reach, mask, active, pair, damage, keys, escape, floor, capture: None })
         };
         let mut throws = Vec::new();
         // Order the shared pairs like reaction::direction (+X, -X, rear)
@@ -585,6 +589,10 @@ impl Fight {
         for actor in &mut self.actors {
             actor.queue = None;
             actor.swing.clear();
+        }
+        let p = &mut self.actors[i];
+        if p.style.throws[kind].earns_taunts {
+            p.taunts.earn(p.lot());
         }
         self.pair = Some(Pair { follow: Follow::default(), attacker: i, kind, escape, yaw, origin, tick: 0, total, apart: [Vec3::ZERO; 2] });
         self.take_hold(was);

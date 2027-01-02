@@ -747,6 +747,11 @@ mod tests {
                     for p in command_input(key, facing) {
                         f.step([p, Pad::default()]);
                     }
+                    // (Yoshimitsu's taunt is one of two poses)
+                    let id = match (f.actors[0].style.taunt, f.actors[0].action) {
+                        (Some((taunt, poses)), Action::Strike(now)) if taunt == id && poses[..2].contains(&now) => now,
+                        _ => id,
+                    };
                     assert_eq!(f.actors[0].action, Action::Strike(id), "style {slot}, {key:?}, facing {facing}");
                 }
             }

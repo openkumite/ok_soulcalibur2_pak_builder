@@ -92,6 +92,10 @@ The CPU does not charge. The glow is drawn after films of the US game, and the o
 
 22 attacks and stances of ten styles turn blows away for some frames, as their scripts say: with Xianghua, Raphael and Talim some turn vertical blows, with Sophitia, Ivy, Nightmare and Cassandra horizontal ones, and Astaroth and Berserker turn any high or mid blow. The attack goes on and the opponent is thrown off. Raphael's stances only let the blow pass. Two blows of the same direction that land in the same tick clash: neither fighter is hurt. Each then plays one of four recoveries, which the styles' scripts choose by the family of the blows and by how strong the opponent's was (up to 3, or from 4 on, a charge included). After vertical blows the one that met the stronger swing is free 15 ticks later; after the other family both are free at about the same time. The stances of Voldo and Yoshimitsu that let blows pass are missing.
 
+### Yoshimitsu's taunts
+
+K+G only selects: on its first tick it goes over to one of two poses. When his forward or diagonal K+G grab lands, the next three taunts of the round are special ones, drawn from ten others. Six of these attack, for up to 55 damage, and one lets blows pass through him. His scripts hold the counter and the ranges of the draw. The original also has shorter lists for three states that only its native code sets; those are not used here. The draw comes from the state of the fight, so it is the same for both players online.
+
 ### Hit reactions and throws
 
 The simulation reads the 676-row reaction table from the shared motion bank. Each hit selects a normal or counter-hit row, then the defender’s posture and facing select the reaction. Hits, launches, air hits and blocks have separate movement data. The defender can land, stay down for a short time or roll up. Wall contact limits travel. Going over an open edge can end a round. Practice keeps both fighters in the arena.
