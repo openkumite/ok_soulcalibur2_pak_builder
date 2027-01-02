@@ -18,6 +18,7 @@ mod reaction;
 mod routes;
 #[cfg(test)]
 mod soak;
+mod taunt;
 use commands::{Input, GUARD};
 use data::Level;
 pub mod arena;
@@ -136,6 +137,7 @@ pub struct Actor {
     arms: arms::Arms,
     /// The life a weapon has given or taken, in sixtieths.
     owed: i32,
+    taunts: taunt::Taunts,
 }
 impl Actor {
     pub fn world(&self) -> Mat4 {
@@ -180,6 +182,7 @@ impl Actor {
             charge_broken: false,
             arms: arms::Arms::load(root, slot, weapon)?,
             owed: 0,
+            taunts: Default::default(),
         })
     }
     fn advance_style(&mut self) {
@@ -253,7 +256,15 @@ impl Actor {
             f
         }
     }
+    /// What the fight and nothing else decides, to draw from.
+    fn lot(&self) -> u32 {
+        [self.position.x.to_bits(), self.position.z.to_bits(), self.yaw.to_bits(), self.life as u32].iter().fold(0, |h: u32, v| (h ^ v).wrapping_mul(0x0100_0193).rotate_left(13))
+    }
     fn set(&mut self, action: Action) {
+        let action = match self.style.taunt {
+            Some((taunt, poses)) if action == Action::Strike(taunt) => Action::Strike(self.taunts.pose(self.lot(), &poses)),
+            _ => action,
+        };
         self.entered = 0;
         if self.action == action {
             return;
@@ -758,6 +769,7 @@ impl Fight {
             p.response = Default::default();
             p.prev = None;
             p.swing.clear();
+            p.taunts = Default::default();
             p.charge = Default::default();
             p.charge_broken = false;
             p.input = Input::default();

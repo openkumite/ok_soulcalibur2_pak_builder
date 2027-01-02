@@ -365,6 +365,8 @@ pub struct Style {
     pub result: usize,
     pub strikes: Vec<Attack>,
     pub(super) commands: Commands,
+    /// The taunt and the poses it goes on to.
+    pub(super) taunt: Option<super::taunt::Poses>,
     pub guide: super::practice::Guide,
     pub(super) cpu: super::cpu::Library,
     pub(super) throws: Vec<super::grapple::Throw>,
@@ -479,6 +481,14 @@ impl Style {
         let mut floor_entries = super::ground::FloorEntry::read(&scripts, routable, &selectors)?;
         todo.extend(floor_entries.iter().map(|m| m.attack));
         todo.extend(ground.iter().map(|m| m.attack));
+        // (only a taunt calls this helper)
+        let poses = scripts.get(routable + 1011 + 0x1bb).map_or(vec![], super::routes::poses);
+        let taunt = (0..routable).find(|&r| !poses.is_empty() && scripts.get(r).is_ok_and(|c| c.windows(6).any(|w| w == [0x8b, 0x31, 0xbb, 0x25, 13, 1])) && selectors.iter().any(|s| s.1 == r));
+        let poses = if taunt.is_some() { poses } else { vec![] };
+        let flows = |row: usize| super::routes::flows(scripts.get(row).ok()?, row);
+        let mut posing = poses.clone();
+        posing.extend(poses.iter().filter(|&&r| flows(r).is_some()).map(|r| r + 1));
+        todo.extend(&posing);
         // Only decode reachable attacks. Stance, helper and reaction rows
         // share the table, but are not standalone player commands.
         while let Some(row) = todo.pop_front() {
@@ -488,7 +498,9 @@ impl Style {
             let action = &moves[row * 96..][..96];
             let hit = half(action, 88)?;
             let roll = if ground.iter().any(|m| m.attack == row) { super::ground::GroundMove::roll(scripts.get(row)?, routable) } else { None };
-            let (start, end, damage, mask, level) = if roll.is_some() || (index == super::maxi::STYLE && row == 397 && half(action, 0)? == 242) {
+            // (two of the poses name a touch that does no damage)
+            let harmless = posing.contains(&row) && hits.get(hit * 96 + 58..hit * 96 + 60) == Some(&[0, 0]);
+            let (start, end, damage, mask, level) = if harmless || roll.is_some() || (index == super::maxi::STYLE && row == 397 && half(action, 0)? == 242) {
                 // Canyon Carve's windup ends on tick 18, before the listed
                 // hit on tick 40. Its release and hold clips own the hit.
                 (0, 0, 0, 0, Level::Unknown)
@@ -515,17 +527,22 @@ impl Style {
                     next = Some(365);
                 }
             }
+            let pose = posing.contains(&row);
+            if pose {
+                next = flows(row).map(|_| row + 1).or(next);
+            }
             // Xianghua ends Guei and the held Reverse Shui Shian cancel
             // in the second lying posture. Keep the non-damaging cancel.
             let ends_down = index == 8 && scripts.get(row)?.ends_with(&[0x8b, 0x30, 0xd0, 0x25, 0x0d, 1, 2]);
             // A selectable dodge, counter or weapon change can have
             // its own animation without a hit record or a follow-up.
-            if stance && (links.is_empty() && next.is_none() && !ends_down && !cancels[row] && !selectors.iter().any(|(_, r)| *r == row) || half(action, 0)? == 0xffff) {
+            if stance && (!pose && links.is_empty() && next.is_none() && !ends_down && !cancels[row] && !selectors.iter().any(|(_, r)| *r == row) || half(action, 0)? == 0xffff) {
                 continue;
             }
             let mut animation = clip(row)?;
             let duration = match (roll, half(action, 52)?) {
                 (Some((ticks, _)), _) => ticks,
+                _ if pose && flows(row).is_some_and(|t| t != usize::MAX) => flows(row).unwrap_or_default(),
                 (_, 0xfffe) => animation.ticks,
                 (_, t) => t,
             };
@@ -633,6 +650,8 @@ impl Style {
         for m in &mut floor_entries {
             m.attack = indices[m.attack].context("missing floor strike")?;
         }
+        let taunt = taunt.map(|t| -> Option<_> { Some((indices[t]?, poses.iter().map(|&r| *indices.get(r)?).collect::<Option<Vec<_>>>()?.try_into().ok()?)) });
+        let taunt = taunt.map(|t| t.with_context(|| format!("missing taunt poses: {:?}", poses.iter().map(|&r| (r, indices.get(r).copied().flatten().is_some())).collect::<Vec<_>>()))).transpose()?;
         let turned = turned.map(|row| indices.get(row).copied().flatten());
         ensure!(turned.iter().all(Option::is_some), "missing turning attack");
         let turned = turned.map(Option::unwrap);
@@ -703,6 +722,7 @@ impl Style {
         let rest = feet.rest_lift(&body, &idle_pose);
         let rest_lift = feet.rest_lift(&body, &stride).clamp(rest - 0.11, rest);
         Ok(Self {
+            taunt,
             commands,
             reactions,
             cpu,

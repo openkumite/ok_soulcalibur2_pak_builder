@@ -58,6 +58,36 @@ impl Link {
     }
 }
 
+/// The poses a taunt goes on to (Yoshimitsu's), in the order of their numbers.
+pub(super) fn poses(helper: &[u8]) -> Vec<usize> {
+    let mut rows = Vec::new();
+    for w in helper.windows(16) {
+        if let [0x8a, 0, 0x1f, 0x89, 0, n, 0x9f | 0xa4, 0x28, _, _, 0x8b, _, _, 0x25, 7, 1] = *w {
+            if usize::from(n) != rows.len() {
+                rows.clear();
+            }
+            if usize::from(n) == rows.len() {
+                rows.push(half(w, 11));
+            }
+            if rows.len() == POSES {
+                return rows;
+            }
+        }
+    }
+    vec![]
+}
+pub(super) const POSES: usize = 13;
+/// The frame a pose goes over into the row after it on, if it does; its last frame is `usize::MAX`.
+pub(super) fn flows(code: &[u8], row: usize) -> Option<usize> {
+    let to = (row + 1) as u16;
+    let call = [0x8b, (to >> 8) as u8, to as u8, 0x25, 7, 1];
+    let at = code.windows(6).position(|w| w == call)?;
+    let from = code.get(at.checked_sub(12)?..at)?;
+    match from {
+        [0x8b, 0, 8, 0x89, _, _, 0xa5, 1, 2, 0x28, ..] => Some(half(from, 4)),
+        _ => Some(usize::MAX),
+    }
+}
 fn half(bytes: &[u8], i: usize) -> usize {
     u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize
 }
