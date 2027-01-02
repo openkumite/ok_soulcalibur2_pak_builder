@@ -514,6 +514,8 @@ impl<G: Gpu> Preview<G> {
         camera.fog = self.light.haze.map(|(colour, line)| (colour.to_array(), line));
     }
 }
+/// The room before the nearest fighter, for a weapon and for the replay's turn.
+const ROOM: f32 = 2.25;
 pub(super) struct Scene {
     arena: Preview<Sdk>,
     players: Vec<Player<Sdk>>,
@@ -524,14 +526,25 @@ pub(super) struct Scene {
     /// In a fight of four: over each head, in the picture's width and height.
     pub heads: [Option<Vec2>; SEATS],
     weapon_only: bool,
+    /// How far the camera has turned aside for a wall.
+    aside: f32,
 }
 impl Scene {
+    /// The camera's side of the fighters, turned until no wall hides them,
+    /// and how much of its near end has to go for one that still does.
+    fn clear_view(&mut self, fight: &Fight, target: Vec3, side: Vec3, distance: f32, fighters: &[Vec3]) -> (Vec3, f32) {
+        let goal = fight.swing(target, side, distance, fighters);
+        self.aside += (goal - self.aside) * 0.07;
+        let side = Quat::from_rotation_y(self.aside) * side;
+        (side, fight.hidden(target, side, distance, fighters, ROOM).min(ROOM - 0.35))
+    }
     pub fn load(root: &Path, r: &Sdk, stage: Preview<Sdk>, actors: &[Actor], outfits: &[usize]) -> Result<Self> {
         Ok(Self {
             arena: stage,
             disappeared: Vec::new(),
             heads: [None; SEATS],
             weapon_only: false,
+            aside: 0.,
             shot: None,
             lens: None,
             effects: Effects::load(root)?,
@@ -626,9 +639,8 @@ impl Scene {
         let (distance, elevation) = (distance * back, elevation * back);
         let angle = replay.map_or(0., |t| (t - 0.5) * 0.76);
         let side = Quat::from_rotation_y(0.48 * arc + angle) * side;
+        let (side, wall) = self.clear_view(fight, target, side, distance, &[a, b]);
         let eye = target + side * distance + Vec3::Y * (elevation + arc * 0.85);
-        let eye = if replay.is_some() { fight.before_wall(target, eye) } else { eye };
-        let distance = distance.min(eye.distance(target));
         let mut cam = Camera::new(eye.to_array(), target.to_array(), fov);
         // Allow space in front of both fighters, including a long weapon
         // and the near end of the action when the replay camera turns.
@@ -636,8 +648,8 @@ impl Scene {
         // (but not the floor at the lower edge, unless a wall is there)
         let height = eye.y - a.y.min(b.y);
         let floor = height / ((eye.y - target.y).atan2(distance) + fov * 0.5).sin() * (fov * 0.5).cos();
-        let open = fight.before_wall(target, eye).distance(eye) < 0.01;
-        let near = distance - depth - 2.25;
+        let open = [target, a, b].iter().all(|p| fight.sight(*p, eye) == 1.);
+        let near = distance - depth - ROOM + wall;
         cam.clip = [if open { near.min(floor * 0.95) } else { near }.max(0.1), 10000.];
         self.arena.lighting(&mut cam, fight.time + fight.finished);
         self.arena.stage.run(r, fight.time + fight.finished);
@@ -694,6 +706,8 @@ impl Scene {
         let far = (melee.opening as f32 / 60. - 1.).max(0.);
         let back = 1. + 1.4 * far * far;
         let (distance, elevation) = (distance * back, elevation * back);
+        let standing: Vec<Vec3> = (0..SEATS).filter(|&i| melee.alive(i)).map(|i| melee.actors[i].position).collect();
+        let (side, cut) = self.clear_view(&fight, target, side, distance, &standing);
         let eye = target + side * distance + Vec3::Y * elevation;
         let mut cam = Camera::new(eye.to_array(), target.to_array(), fov);
         // (as for two: room for the nearest and its weapon, but not without the floor at the lower edge)
@@ -701,9 +715,10 @@ impl Scene {
         let height = eye.y - a.y.min(b.y);
         let floor = height / ((eye.y - target.y).atan2(distance) + fov * 0.5).sin() * (fov * 0.5).cos();
         // (a wall in between is cut no further than past itself: four stand far apart, with much floor before them)
-        let wall = fight.before_wall(target, eye).distance(eye);
+        let wall = (1. - fight.sight(target, eye)) * distance;
         let limit = if wall < 0.01 { floor * 0.95 } else { wall + 0.6 };
-        cam.clip = [(distance - depth - 2.25).min(limit).max(0.1), 10000.];
+        let near = distance - depth - ROOM;
+        cam.clip = [near.min(limit).max(if cut > 0. { near + cut } else { 0.1 }).max(0.1), 10000.];
         self.arena.lighting(&mut cam, melee.time + melee.finished);
         self.arena.stage.run(r, melee.time + melee.finished);
         let slope = self.arena.light.slope();

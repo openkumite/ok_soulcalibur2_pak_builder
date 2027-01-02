@@ -26,7 +26,7 @@ pub fn roster(root: &Path) -> Result<Vec<String>> {
         .enumerate()
         .map(|(i, &id)| {
             let f = &manifest["fighters"][i];
-            ensure!(f["id"] == id && f["slot"] == fighter_slot(i), "invalid fighter index");
+            ensure!(f["id"] == id, "invalid fighter index");
             Ok(f["name"].as_str().context("missing name")?.to_owned())
         })
         .collect()
@@ -160,6 +160,22 @@ impl Frame {
     pub fn whips(&self) -> bool {
         self.weapons[2].is_some_and(|w| w.parent == 24)
     }
+    /// Where the head points, from the hips.
+    pub(super) fn head(&self) -> f32 {
+        let spine = self.pose.joints[0].unwrap_or_default() * Vec3::X;
+        self.pose.yaw + spine.x.atan2(spine.z)
+    }
+    /// The way a body lies: 1 face down, and 2 with the head where it is not
+    /// after a plain fall (backwards on the back, forwards on the face).
+    pub(super) fn lie(&self) -> usize {
+        let chest = self.pose.joints[0].unwrap_or_default() * Vec3::Y;
+        let prone = chest.y < 0.;
+        usize::from(prone) + 2 * usize::from((self.head().cos() > 0.) != prone)
+    }
+    /// How low its lowest joint is.
+    pub(super) fn lowest(&self, joints: &[ok_soulcalibur2_converter::model::Joint]) -> f32 {
+        self.joint_matrices(joints, Mat4::IDENTITY).map_or(0., |all| all.iter().map(|m| m.w_axis.y).fold(f32::MAX, f32::min))
+    }
     pub fn matrices(&self, model: &ok_soulcalibur2_converter::model::Model, world: Mat4) -> Result<Vec<Mat4>> {
         self.joint_matrices(&model.joints, world)
     }
@@ -193,6 +209,14 @@ impl Animation {
         let clip = bank.clip(id)?;
         let frames = clip.samples()?.iter().map(|s| Frame::new(s, &clip)).collect::<Result<_>>()?;
         Ok(Self { frames, clock: MotionClock::default(), ticks: clip.frames, step: clip.step, voice: None, wrists: Default::default(), hand_events: Vec::new() })
+    }
+    /// What is left of it from a frame on.
+    pub(super) fn after(mut self, tick: usize) -> Result<Self> {
+        ensure!(tick < self.ticks, "clip ends before its landing");
+        self.frames = (tick..self.ticks).map(|t| self.sample_at(t * 100)).collect();
+        self.step = 1;
+        self.ticks -= tick;
+        Ok(self)
     }
     /// Bake the action's clip window and constant playback speed once.
     /// The run script advances a separate, variable clock at runtime.
@@ -309,6 +333,8 @@ pub struct Attack {
     pub(super) turn: Option<PoseTurn>,
     pub(super) motion: usize,
     pub(super) orbit: Option<std::ops::RangeInclusive<usize>>,
+    /// The frames the fighter is off the ground for.
+    pub(super) aloft: std::ops::Range<usize>,
     pub mask: u32,
     pub level: Level,
     /// Unblockable with a full Soul Charge.
@@ -405,7 +431,7 @@ impl Style {
             }
         };
         let clip = |i: usize| load(half(moves, i * 96)?);
-        let reactions = super::reaction::Reactions::read(shared_parts.get(3).context("missing common reactions")?, |id| half(moves, (routable + id) * 96), load)?;
+        let reactions = super::reaction::Reactions::read(shared_parts.get(3).context("missing common reactions")?, |id| half(moves, (routable + id) * 96), |id| scripts.get(routable + id), load)?;
         let base = half(commands, 204)?;
         let count = half(commands, 206)?;
         ensure!(base + count <= moves.len() / 96, "invalid presentation actions");
@@ -540,12 +566,21 @@ impl Style {
             let start = clock.elapsed(start);
             let end = clock.elapsed(end + 1).saturating_sub(1);
             let deflect = super::deflect::Deflect::read(script, &clock);
+            let aloft = super::routes::aloft(script, super::routes::AIR)
+                .or_else(|| {
+                    let leap = super::routes::aloft(script, super::routes::LEAP)?;
+                    let high = |t: &usize| animation.root_at(*t * 100).y > 1.25;
+                    let first = leap.clone().find(high)?;
+                    Some(first..leap.rev().find(high)? + 1)
+                })
+                .map_or(0..0, |r| clock.elapsed(r.start)..clock.elapsed(r.end));
             animation.clock = clock;
             let motion = half(action, 0)?;
             let orbit = super::routes::orbit(script);
             strikes.push(Attack {
                 motion,
                 orbit,
+                aloft,
                 turn,
                 blow,
                 row,

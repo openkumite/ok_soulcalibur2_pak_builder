@@ -61,6 +61,8 @@ pub struct Melee {
     pub right: Vec3,
     /// The computer's fighters.
     brains: [Option<Brain>; SEATS],
+    /// Makes one match differ from another.
+    chance: u32,
     profile: usize,
     arena: Arc<arena::Arena>,
 }
@@ -91,6 +93,7 @@ impl Melee {
             opening: 0,
             right: Vec3::X,
             brains: cpu.map(|on| on.then(Brain::default)),
+            chance: 0,
             profile,
             arena: Arc::new(arena::Arena::load(root, stage)?),
         };
@@ -98,6 +101,11 @@ impl Melee {
         Ok(m)
     }
 
+    /// Lets the computer play this match unlike the last; the same everywhere for those apart.
+    pub fn chance(&mut self, seed: u32) {
+        self.chance = seed;
+        self.reset_brains();
+    }
     fn reset(&mut self) {
         self.impacts = Default::default();
         self.duels.clear();
@@ -117,9 +125,12 @@ impl Melee {
                 self.actors[i + 2 * k] = p;
             }
         }
+        self.reset_brains();
+    }
+    fn reset_brains(&mut self) {
         for (i, brain) in self.brains.iter_mut().enumerate() {
             if let Some(b) = brain {
-                *b = Brain::new(self.actors[i].style.owner, i, self.round);
+                *b = Brain::new(self.actors[i].style.owner, i, self.round, self.chance);
             }
         }
     }
@@ -344,9 +355,12 @@ impl Melee {
             if hit.is_some() {
                 self.impacts[t] = hit;
             }
-            self.leave(t);
-            if let Some((n, _)) = self.duel_of(i) {
-                self.duels[n].mutual = true;
+            // (whoever was struck from outside in this very tick has turned to another already)
+            if self.target(i) == Some(t) {
+                self.leave(t);
+                if let Some((n, _)) = self.duel_of(i) {
+                    self.duels[n].mutual = true;
+                }
             }
         }
     }
@@ -616,7 +630,13 @@ mod tests {
                     held[i] = if matches!(p.action, Action::Thrown | Action::Throwing) { held[i] + 1 } else { 0 };
                     assert!(held[i] < 900, "{stage}: {i} stays in a throw");
                     assert!(held[i] == 0 || m.held(i), "{stage}: {i} in a throw with nobody");
-                    assert!(m.result.is_some() || !m.alive(i) || m.target(i).is_some_and(|t| m.enemies(i, t)), "{stage}: {i} faces nobody");
+                    assert!(
+                        m.result.is_some() || !m.alive(i) || m.target(i).is_some_and(|t| m.enemies(i, t)),
+                        "{stage}: {i} faces nobody: {:?} {:?} {:?}",
+                        m.target(i),
+                        m.actors.iter().map(|a| (a.action, a.life, a.response.row)).collect::<Vec<_>>(),
+                        m.beaten
+                    );
                 }
             }
             println!("{stage} {rule:?}: {} ticks, round {}, wins {:?}, {blows} blows, {outside} from outside, {outs} out", sums.len(), m.round, m.wins);

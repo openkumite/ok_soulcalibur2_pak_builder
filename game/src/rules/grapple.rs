@@ -622,17 +622,17 @@ impl Fight {
             let axis = self.actors[1].position - self.actors[0].position;
             for (n, p) in self.actors.iter_mut().enumerate() {
                 let toward = if n == 0 { axis } else { -axis };
-                if n != i && p.pose().pose.root.y < 0.45 {
-                    p.rise_after_throw();
-                } else {
-                    p.set(Action::Recover);
-                }
+                let lies = n != i && p.pose().pose.root.y < 0.45;
+                p.set(if lies { Action::GetUp } else { Action::Recover });
                 let yaw = toward.x.atan2(toward.z);
                 if let Some(last) = &mut p.prev {
                     last.pose.yaw = (last.pose.yaw + p.yaw - yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
                 }
                 p.yaw = yaw;
                 p.paired = None;
+                if lies {
+                    p.rise_after_throw();
+                }
             }
             self.pair = None;
             return;

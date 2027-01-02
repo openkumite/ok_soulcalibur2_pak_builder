@@ -1,9 +1,10 @@
 //! US hit records name rows in section 3 of the shared motion archive.
 //! Rows select defender actions, not attacker clips. The top bit signals a
 //! fall. Four consecutive entries describe front, flanks and back.
-use super::{Action, Actor, Animation, Pad};
+use super::{data::Frame, Action, Actor, Animation, Pad};
 use anyhow::{ensure, Context, Result};
 use glam::{Quat, Vec3};
+use std::f32::consts::{PI, TAU};
 
 const FALL: u16 = 0x8000;
 const MID_STAGGER: usize = 161;
@@ -14,6 +15,8 @@ const LAND: usize = 870;
 const FLOOR_BOUNCE: usize = 879;
 const RISE: usize = 969;
 pub(super) const ROLL: usize = 981;
+/// The same rolls for who lies the other way round.
+const TURNED: usize = 8;
 
 #[derive(Clone, Copy, Default)]
 struct Force {
@@ -72,13 +75,25 @@ pub(super) struct Reactions {
     table: Vec<[u16; 24]>,
     action: Vec<Option<usize>>,
     clips: Vec<Animation>,
+    /// The frames a reaction's own motion is in the air for.
+    aloft: Vec<std::ops::Range<usize>>,
+    /// How a clip leaves its fighter lying, as `Frame::lie` counts it.
+    lies: Vec<usize>,
+}
+/// The falls' clips hold the flight up to this frame, and the landing after it.
+/// How near to the floor a joint comes.
+const CLEAR: f32 = 0.03;
+const TOUCHDOWN: usize = 55;
+fn lands(id: usize) -> bool {
+    matches!(id, 270 | 272 | 274 | 276)
 }
 impl Reactions {
-    pub fn read(data: &[u8], track: impl Fn(usize) -> Result<usize>, load: impl Fn(usize) -> Result<Animation>) -> Result<Self> {
+    pub fn read<'a>(data: &[u8], track: impl Fn(usize) -> Result<usize>, program: impl Fn(usize) -> Result<&'a [u8]>, load: impl Fn(usize) -> Result<Animation>) -> Result<Self> {
         let count = u32::from_le_bytes(data.get(..4).context("missing reaction count")?.try_into()?) as usize;
         ensure!(count == 676, "invalid shared reaction count");
         let mut action = vec![None; 1011];
         let mut clips = Vec::new();
+        let mut aloft = vec![0..0; 1011];
         let mut lookup = std::collections::BTreeMap::new();
         let mut register = |id: usize| -> Result<()> {
             if action[id].is_some() {
@@ -89,12 +104,14 @@ impl Reactions {
             if key == 0xffff && matches!(id, 558 | 559) {
                 return Ok(());
             }
-            let index = match lookup.get(&key) {
+            aloft[id] = super::routes::aloft(program(id)?, super::routes::AIR).unwrap_or_default();
+            let index = match lookup.get(&(key, lands(id))) {
                 Some(&i) => i,
                 None => {
                     let index = clips.len();
-                    clips.push(load(key)?);
-                    lookup.insert(key, index);
+                    let clip = load(key)?;
+                    clips.push(if lands(id) { clip.after(TOUCHDOWN)? } else { clip });
+                    lookup.insert((key, lands(id)), index);
                     index
                 }
             };
@@ -114,10 +131,44 @@ impl Reactions {
             }
             table.push(row);
         }
-        for id in [1, 2, 270, 272, 274, 276, JUGGLE, LAND, FLOOR_BOUNCE, RISE, RISE + 1, RISE + 2, RISE + 3, ROLL, ROLL + 1, ROLL + 2, ROLL + 3] {
+        for id in [
+            1,
+            2,
+            270,
+            272,
+            274,
+            276,
+            JUGGLE,
+            LAND,
+            FLOOR_BOUNCE,
+            RISE,
+            RISE + 1,
+            RISE + 2,
+            RISE + 3,
+            ROLL,
+            ROLL + 1,
+            ROLL + 2,
+            ROLL + 3,
+            ROLL + TURNED,
+            ROLL + TURNED + 1,
+            ROLL + TURNED + 2,
+            ROLL + TURNED + 3,
+        ] {
             register(id)?;
         }
-        Ok(Self { table, action, clips })
+        // (who gets up lies at the start)
+        let lies = clips.iter().map(|c: &Animation| c.frames.last().filter(|f| f.pose.root.y < 0.4).or(c.frames.first()).map_or(0, Frame::lie)).collect();
+        Ok(Self { table, action, clips, aloft, lies })
+    }
+    fn lie(&self, id: usize) -> usize {
+        self.action.get(id).copied().flatten().map_or(0, |i| self.lies[i])
+    }
+    /// Whether a reaction ends face down.
+    pub fn side(&self, id: usize) -> usize {
+        self.lie(id) & 1
+    }
+    fn aloft(&self, id: usize, frame: usize) -> bool {
+        self.aloft.get(id).is_some_and(|r| r.contains(&frame))
     }
     fn select(&self, id: usize, column: usize) -> Option<(usize, bool)> {
         let code = *self.table.get(id)?.get(column)?;
@@ -243,12 +294,34 @@ impl Actor {
         self.response = ResponseState { row: Some(1 + side), floor: true, fall: true, ..Default::default() };
         self.prev = None;
     }
+    /// Gets up from a throw, which has left its last pose in `prev`.
     pub(super) fn rise_after_throw(&mut self) {
-        self.set(Action::GetUp);
-        self.response.row = Some(RISE);
+        let lie = self.prev.as_ref().map_or(0, Frame::lie);
+        self.response.row = Some(RISE + lie);
+        self.keep_heading();
+    }
+    /// A clip for a body on the floor begins with the head where it lies.
+    fn keep_heading(&mut self) {
+        let (Some(row), Some(prev)) = (self.response.row, &mut self.prev) else { return };
+        let Some(first) = self.style.reactions.clip(row).and_then(|c| c.frames.first()).filter(|f| f.pose.root.y < 0.4) else { return };
+        if prev.pose.root.y >= 0.45 {
+            return;
+        }
+        let turn = (prev.head() - first.head() + PI).rem_euclid(TAU) - PI;
+        if turn.abs() > 0.35 {
+            self.yaw += turn;
+            prev.pose.yaw -= turn;
+        }
     }
     pub fn airborne(&self) -> bool {
-        self.response.height > 0. || self.bouncing() || matches!(self.action, Action::Jump(_)) && (6..=23).contains(&self.frame)
+        self.response.height > 0.
+            || self.bouncing()
+            || match self.action {
+                Action::Jump(_) => (6..=23).contains(&self.frame),
+                Action::Strike(i) => self.style.strikes[i].aloft.contains(&self.frame),
+                Action::Hurt => self.response.row.is_some_and(|row| self.style.reactions.aloft(row, self.frame)),
+                _ => false,
+            }
     }
     fn bouncing(&self) -> bool {
         self.action == Action::Hurt && self.response.row == Some(FLOOR_BOUNCE) && self.pose().pose.root.y > 0.38
@@ -261,7 +334,7 @@ impl Actor {
             100
         } else if !self.airborne() && !self.downed() && direction(self.yaw, away) != 0 {
             [105, 105, 110][direction(self.yaw, away) - 1]
-        } else if self.action == Action::Hurt && self.downed() && matches!(self.response.row, Some(270 | 272 | 274 | 276)) {
+        } else if self.action == Action::Hurt && self.downed() && self.response.row.is_some_and(lands) {
             70
         } else {
             100
@@ -305,8 +378,9 @@ impl Actor {
             Vec3::ZERO
         };
         let floor = self.downed();
+        // (on the back or on the face)
         let posture = if floor {
-            8
+            8 + 4 * self.response.row.map_or(0, |row| self.style.reactions.side(row))
         } else if self.action == Action::Crouch {
             4
         } else {
@@ -401,6 +475,27 @@ impl Actor {
         self.position += state.drift * 0.2;
         state.drift *= 0.975;
         self.response = state;
+        if floor {
+            self.keep_heading();
+        }
+    }
+    /// The pose of a flight this close to the floor: the limbs that would
+    /// pass through it fold towards the pose the fall ends in.
+    pub(super) fn fold(&self, f: &mut Frame) {
+        let (Some(row), false) = (self.response.row, self.response.spike) else { return };
+        let landing = if lands(row + 1) { row + 1 } else { LAND };
+        let Some(lying) = self.style.reactions.clip(landing).and_then(|c| c.frames.first()) else { return };
+        let hips = f.pose.root.y;
+        let mut down = lying.clone();
+        down.pose.root = f.pose.root;
+        // (a limb does not fold evenly: what still sinks after one share takes more)
+        for _ in 0..4 {
+            let low = f.lowest(&self.style.rig);
+            if low >= CLEAR {
+                return;
+            }
+            *f = f.blend(&down, ((CLEAR - low) / (hips - CLEAR - low).max(0.05)).clamp(0., 1.));
+        }
     }
     pub(super) fn step_response(&mut self, input: Pad) -> bool {
         if self.response.guard > 0 {
@@ -415,10 +510,13 @@ impl Actor {
             let roll = input.left != input.right;
             if self.frame >= 18.max(usize::from(self.response.wait)) || roll || input.buttons & 8 != 0 || input.up {
                 let back = roll && matches!(self.input.direction, 1 | 4 | 7);
-                let side = super::ground::side(row);
-                let next = if roll { ROLL + side + usize::from(back) * 2 } else { RISE + side };
+                let lie = self.style.reactions.lie(row);
+                // (turned round, the first pair of rolls goes backwards)
+                let turned = lie >= 2;
+                let next = if roll { ROLL + (lie & 1) + usize::from(back != turned) * 2 + usize::from(turned) * TURNED } else { RISE + lie };
                 self.set(Action::GetUp);
                 self.response = ResponseState { row: Some(next), ..Default::default() };
+                self.keep_heading();
             }
             return true;
         }
@@ -437,10 +535,12 @@ impl Actor {
                 } else {
                     LAND
                 };
+                // (the last step can end under the floor)
+                self.response.height = self.response.height.max(0.1);
                 self.prev = Some(self.pose());
                 // These clips start prone. Without the floor flag the
                 // first five frames accepted standing attacks.
-                let floor = matches!(landing, 270 | 272 | 274 | 276);
+                let floor = lands(landing);
                 let juggle = if landing == FLOOR_BOUNCE { self.response.juggle } else { Juggle::default() };
                 self.response = ResponseState { row: Some(landing), fall: true, floor, drift: self.response.drift, chain: self.response.chain, juggle, ..Default::default() };
                 self.frame = 0;
@@ -448,7 +548,7 @@ impl Actor {
             return true;
         }
         let clip = self.clip();
-        let duration = if matches!(row, 270 | 272 | 274 | 276) { 30 } else { clip.ticks };
+        let duration = clip.ticks;
         let motion = clip.displacement(self.frame);
         let travel = clip.frames.last().map_or(0., |last| last.pose.root.z.abs().max(last.pose.root.x.abs()));
         if travel > 0.32 || row == STAFF_STAGGER {
@@ -539,10 +639,10 @@ mod tests {
         let mut bytes = vec![0; 8 + 676 * 52];
         bytes[..4].copy_from_slice(&676_u32.to_le_bytes());
         for len in [0, 3, 8, bytes.len() - 1] {
-            assert!(Reactions::read(&bytes[..len], |_| panic!(), |_| panic!()).is_err());
+            assert!(Reactions::read(&bytes[..len], |_| panic!(), |_| panic!(), |_| panic!()).is_err());
         }
         bytes[8..10].copy_from_slice(&0x2fff_u16.to_le_bytes());
-        assert!(Reactions::read(&bytes, |_| panic!(), |_| panic!()).is_err());
+        assert!(Reactions::read(&bytes, |_| panic!(), |_| panic!(), |_| panic!()).is_err());
         for (at, dir) in [Vec3::Z, Vec3::X, Vec3::NEG_X, Vec3::NEG_Z].into_iter().enumerate() {
             for yaw in [0., 1.2, -2.5] {
                 assert_eq!(direction(yaw, Quat::from_rotation_y(yaw) * -dir), at);
@@ -887,12 +987,13 @@ mod tests {
             assert_eq!(p.response.guard, 15 - t);
             assert_eq!(p.action, Action::Guard);
         }
-        for (right, expected) in [(true, 983), (false, 981)] {
+        // (on the back with the head away from the opponent, and towards)
+        for (lying, right, expected) in [(294, true, 983), (294, false, 981), (286, true, 989), (286, false, 991)] {
             f.reset();
             f.practice_distance(1.5)?;
             let p = &mut f.actors[1];
             p.set(Action::Down);
-            p.response.row = Some(286);
+            p.response.row = Some(lying);
             let start = p.position;
             p.step(Pad { right, left: !right, ..Default::default() }, -Vec3::X, 1500);
             assert_eq!(p.response.row, Some(expected));

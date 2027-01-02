@@ -114,6 +114,8 @@ Options → Game Settings has the US game’s difficulty, rounds, life, time, st
 
 CPU players can enter chained throws using the same directional sequences and button windows as a human, follow up launches, punish missed attacks, try to escape a grab and choose recovery rolls with room to land. Stance programs need a matching button, heading, startup and damage before the CPU can use them. The preference rows come from the export. Their mapping to difficulty levels and the decisions about timing, defense and spacing are estimates. Some conditional sequences and stance changes remain unsupported. Existing full exports already contain the tables.
 
+A match at this computer draws its own random start, so the same pairing does not play out the same way twice. Online, everyone uses the room's.
+
 ## Scope
 
 The game reads 24 fighter entries, their costumes, original compressed motion records, attack timing and damage tables, floor and wall triangles, terrain meshes and ADX music. Stage Select has the original's arenas in its order, each with its looks. `--arena N` also opens the other alternate versions among the 41 stage records. A match starts where the US program's table puts it: the direction and the middle of each arena, with 1.9 m on either side. Records 370 and 398 start along the deck instead. Record 398 uses the collision and distant corridors from its matching bridge in 370. Record 316 only supplies a platform, so the renderer uses the surrounding hall from 302 while retaining the platform and its effects. These reconstructions still need comparison with the PS2 in the corresponding modes. Four fighters lack an image in the main portrait bank. Their menu portraits are rendered from the corresponding disc models.
@@ -170,6 +172,10 @@ Press the buttons while lying down, before the automatic rise. Practice begins t
 The starting pose matters. For example, hold down-back+A+B with Xianghua to cancel Reverse Shui Shian into a lying position. Release the buttons, then tap A+B to use Guei. Moves against a downed opponent use separate conditions.
 
 As in the original, each round is called ("BATTLE 1", then "FIGHT!!" after a second) and nobody can move for 122 ticks. A round's result stays for three seconds, a knockout in Arcade, Versus, Watch or Weapon Master is replayed (the last 84 ticks at half speed), and the winner's scene follows after every round. Start skips the replay. Team and timed modes keep their normal pace. The live score, timer and controller state remain frozen while the replay camera moves. The US announcer bank supplies round numbers, fight starts, knockouts, ring-outs, time limits and mission results. The texts, their places, colours, growth and times are the program's own; the paths of the cameras are reconstructed.
+
+A fighter struck in the air takes the reaction for it, and one who lands lies as the landing clip leaves them: face up or down, head to or from the opponent. The rise and the roll that follow start from that pose (rows 967–972, 981–984 and, turned round, 989–992).
+
+The camera turns about the two until no wall stands before them. Where no turn frees the view, the picture begins behind the wall.
 
 A lost Arcade match can be continued while the count runs from nine to zero, 90 ticks a number; Start plays the same match again. A versus match asks the same of its players and then returns to Mode Select. The other modes go on by themselves.
 

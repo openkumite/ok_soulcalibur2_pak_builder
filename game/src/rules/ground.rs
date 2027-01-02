@@ -65,10 +65,6 @@ impl GroundMove {
     }
 }
 
-pub(super) fn side(row: usize) -> usize {
-    usize::from(matches!(row, 2 | 870 | 871 | 273..=276))
-}
-
 impl Actor {
     pub(super) fn ground_attack(&mut self, key: Key) -> bool {
         let Some(row) = self.response.row else {
@@ -80,7 +76,7 @@ impl Actor {
         if (self.action != Action::Down && !rolling) || !matches!(key.direction, 4 | 5) {
             return false;
         }
-        let Some(m) = self.style.ground.iter().find(|m| m.side == side(row) && m.buttons == key.buttons && m.back == (key.direction == 4)) else {
+        let Some(m) = self.style.ground.iter().find(|m| m.side == self.style.reactions.side(row) && m.buttons == key.buttons && m.back == (key.direction == 4)) else {
             return false;
         };
         self.set(Action::Strike(m.attack));
@@ -204,7 +200,7 @@ impl FloorCatch {
         (if self.rear { angle >= 0.5 } else { angle <= -0.5 })
             && (self.start..=self.end).contains(&tick)
             && attacker.input.buttons() & self.held == self.held
-            && defender.response.row.is_some_and(|r| side(r) == self.prone_side)
+            && defender.response.row.is_some_and(|r| defender.style.reactions.side(r) == self.prone_side)
     }
 }
 

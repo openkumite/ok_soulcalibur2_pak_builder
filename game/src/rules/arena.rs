@@ -96,6 +96,8 @@ impl Wall {
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 }
+/// How near to a fighter the picture may begin where a wall has to go.
+const NEAREST: f32 = 0.95;
 #[derive(Default)]
 pub struct Arena {
     floor: Vec<Floor>,
@@ -184,6 +186,51 @@ impl Arena {
         }
         origin
     }
+    /// How much of the way from one point to another is free of walls.
+    pub(super) fn sight(&self, from: Vec3, to: Vec3) -> f32 {
+        let (from, way) = (from.xz(), (to - from).xz());
+        let meets = |w: &Wall| {
+            let edge = w.end - w.start;
+            let across = way.perp_dot(edge);
+            let gap = w.start - from;
+            let (t, along) = (gap.perp_dot(edge) / across, gap.perp_dot(way) / across);
+            (across.abs() > 1e-7 && t > 0. && (0. ..=1.).contains(&along)).then_some(t)
+        };
+        self.walls.iter().filter_map(meets).fold(1., f32::min)
+    }
+    /// How far walls reach into the picture of an eye `distance` from `target`,
+    /// past what the near plane, `room` before the nearest fighter, cuts away.
+    pub(super) fn hidden(&self, target: Vec3, side: Vec3, distance: f32, fighters: &[Vec3], room: f32) -> f32 {
+        let eye = target + side * distance;
+        let near = distance - fighters.iter().map(|p| side.dot(*p - target)).fold(0., f32::max) - room;
+        let across = side.cross(Vec3::Y) * 0.4;
+        let covers = |p: Vec3| {
+            let t = self.sight(p, eye);
+            if t < 1. {
+                ((eye - p) * (1. - t)).dot(side) - near
+            } else {
+                0.
+            }
+        };
+        fighters.iter().flat_map(|p| [*p - across, *p, *p + across]).map(covers).fold(0., f32::max)
+    }
+    /// The turn about `target`, nearest to none, from which no wall hides a fighter.
+    pub(super) fn swing(&self, target: Vec3, side: Vec3, distance: f32, fighters: &[Vec3]) -> f32 {
+        let mut best = (f32::MAX, 0.);
+        for i in 0..=12 {
+            for way in [1., -1.] {
+                let turn = way * i as f32 * 0.1;
+                let hidden = self.hidden(target, glam::Quat::from_rotation_y(turn) * side, distance, fighters, NEAREST);
+                if hidden <= 0. {
+                    return turn;
+                }
+                if hidden < best.0 {
+                    best = (hidden, turn);
+                }
+            }
+        }
+        best.1
+    }
     pub(super) fn block_walls(&self, previous: Vec3, pos: &mut Vec3) {
         let p = self.slide(previous.xz(), pos.xz());
         pos.x = p.x;
@@ -219,6 +266,18 @@ mod tests {
         assert!(cap.y > 1.1 && cap.distance(Vec2::Y) >= RADIUS);
         let tangent = Vec2::new(RADIUS, 0.8);
         assert_eq!(arena.slide(Vec2::new(RADIUS, 0.), tangent), tangent);
+    }
+    #[test]
+    fn the_camera_turns_until_no_wall_hides_a_fighter() {
+        let wall = |x0: f32, x1: f32| Arena { floor: vec![], walls: vec![Wall { start: Vec2::new(x0, 0.7), end: Vec2::new(x1, 0.7) }] };
+        let fighters = [Vec3::X * -0.8, Vec3::X * 0.8];
+        let clear = |arena: &Arena, turn: f32| arena.hidden(Vec3::ZERO, glam::Quat::from_rotation_y(turn) * Vec3::Z, 4., &fighters, NEAREST) == 0.;
+        assert_eq!(wall(5., 9.).swing(Vec3::ZERO, Vec3::Z, 4., &fighters), 0.);
+        let side = wall(0.6, 3.);
+        assert!(!clear(&side, 0.));
+        let turn = side.swing(Vec3::ZERO, Vec3::Z, 4., &fighters);
+        assert!(turn != 0. && clear(&side, turn), "{turn}");
+        assert!((side.sight(Vec3::X, Vec3::new(1., 0., 4.)) - 0.175).abs() < 1e-6);
     }
     #[test]
     fn corners_stop_a_fast_slide_independent_of_wall_order() {
