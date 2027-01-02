@@ -1,5 +1,5 @@
 //! The first mission: a teacher who asks for one exercise after the other.
-use super::super::{Action, Fight, Pad};
+use super::super::{Action, Actor, Fight, Pad};
 
 /// Its texts, by their places in the mission texts.
 pub const FIRST: usize = 64;
@@ -107,22 +107,67 @@ impl Lesson {
         // (the blows are kept by who takes them)
         let [his, mine] = [&f.impacts[0], &f.impacts[1]].map(|hit| hit.as_ref().filter(|h| h.age == 0));
         let struck = mine.is_some_and(|h| !h.guarded && !h.deflected);
-        let me = &f.actors[0];
+        let [me, you] = &f.actors;
+        // (blades that clash and attacks that turn a blow away are no Guard Impact)
+        let impact = |p: &Actor| matches!(p.action, Action::Repelled | Action::Parried);
         let done = match self.exercise {
             0..=2 => struck && self.pressed == 1 << self.exercise,
-            3 => his.is_some_and(|h| h.guarded),
+            3 => his.is_some_and(|h| h.guarded && !h.deflected),
             4 => {
                 self.done += usize::from(matches!(me.action, Action::Step(_) | Action::Advance | Action::Retreat));
                 self.done >= RUN
             }
             5 => me.action == Action::Throwing,
-            // shortcut: any clash of the fighters' own Guard Impacts counts; tell them apart once the original is compared
-            6 => mine.is_some_and(|h| h.deflected),
-            7 => his.is_some_and(|h| h.deflected),
+            6 => mine.is_some_and(|h| h.deflected) && impact(you),
+            7 => his.is_some_and(|h| h.deflected) && impact(me),
             _ => me.action == Action::Charge,
         };
         if done {
             (self.turn, self.talk) = (Turn::Reply, TALK);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires OK_SC2"]
+    fn only_a_guard_or_an_impact_of_ones_own_passes_its_lesson() -> anyhow::Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").expect("set OK_SC2"));
+        let asks = |exercise| Lesson { exercise, talk: 0, ..Lesson::default() };
+        let passes = |f: &Fight, exercise| {
+            let mut lesson = asks(exercise);
+            lesson.after(f);
+            lesson.turn == Turn::Reply
+        };
+        let mut f = Fight::on_stage(&root, [0, 0], 20)?;
+        let id = f.actors[0].style.strikes.iter().position(|s| s.damage > 0).unwrap();
+        for p in &mut f.actors {
+            p.set(Action::Strike(id));
+        }
+        f.throw_off(glam::Vec3::ZERO, glam::Vec3::X);
+        assert_eq!([3, 6, 7].map(|e| passes(&f, e)), [false; 3], "a clash");
+
+        // the teacher's own blows, met with a Guard Impact and with a guard
+        for (buttons, forward, passed) in [(8, true, 7), (8, false, 3)] {
+            f.reset();
+            for (p, x) in f.actors.iter_mut().zip([-0.6, 0.6]) {
+                p.position.x = x;
+            }
+            let mut seen = [false; 2];
+            let start = f.actors[1].style.strikes[id].start;
+            for t in 0..start + 12 {
+                let late = t + 5 >= start;
+                let pad = Pad { buttons: if late || !forward { buttons } else { 0 }, right: forward && late, ..Default::default() };
+                f.step([pad, Pad { buttons: u8::from(t == 0), ..Default::default() }]);
+                for (s, e) in seen.iter_mut().zip([3, 7]) {
+                    *s |= passes(&f, e);
+                }
+            }
+            assert_eq!(seen, [passed == 3, passed == 7], "{passed}");
+        }
+        Ok(())
     }
 }
