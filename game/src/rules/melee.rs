@@ -4,6 +4,7 @@
 //! face each other share a duel. Whoever faces somebody busy with another has a duel of its own with that fighter as it
 //! stands: only its blow or grab goes over to the real one, which then turns on it.
 use super::{cpu::Brain, *};
+use ok_pak_common::input::TARGET;
 use ok_pak_party::SEATS;
 
 /// Another enemy must be this much nearer to become the target.
@@ -46,6 +47,10 @@ pub struct Melee {
     pub actors: [Actor; SEATS],
     pub impacts: [Option<Impact>; SEATS],
     pub(super) duels: Vec<Duel>,
+    /// The enemy a player chose with TARGET: faced until it is out, however near another comes.
+    pub locks: [Option<usize>; SEATS],
+    /// TARGET was held a tick ago.
+    pub(super) aiming: [bool; SEATS],
     /// Out of the round: for how long, and which way its enemy is.
     pub(super) beaten: [Option<(usize, Vec3)>; SEATS],
     pub ring_out: [bool; SEATS],
@@ -83,6 +88,8 @@ impl Melee {
             actors,
             impacts: Default::default(),
             duels: Vec::new(),
+            locks: [None; SEATS],
+            aiming: [false; SEATS],
             beaten: [None; SEATS],
             ring_out: [false; SEATS],
             time: 0,
@@ -110,6 +117,7 @@ impl Melee {
         self.impacts = Default::default();
         self.duels.clear();
         self.beaten = [None; SEATS];
+        self.locks = [None; SEATS];
         self.ring_out = [false; SEATS];
         (self.time, self.result, self.finished, self.opening, self.right) = (0, None, 0, CALL, Vec3::X);
         let x = self.arena.start_x();
@@ -246,6 +254,26 @@ impl Melee {
         (0..SEATS).filter(|&t| self.enemies(i, t) && self.alive(t)).min_by(|&a, &b| far(a).total_cmp(&far(b)))
     }
 
+    /// A press of TARGET chooses the enemy after the present one. No move may see the button.
+    fn choose(&mut self, input: &mut [Pad; SEATS]) {
+        for (i, pad) in input.iter_mut().enumerate() {
+            let held = pad.buttons & TARGET != 0;
+            pad.buttons &= !TARGET;
+            let pressed = held && !self.aiming[i];
+            self.aiming[i] = held;
+            if self.locks[i].is_some_and(|t| !self.alive(t)) {
+                self.locks[i] = None;
+            }
+            if pressed
+                && self.alive(i)
+                && let Some(now) = self.locks[i].or_else(|| self.target(i))
+                && let Some(next) = (1..SEATS).map(|k| (now + k) % SEATS).find(|&t| self.enemies(i, t) && self.alive(t))
+            {
+                self.locks[i] = Some(next);
+            }
+        }
+    }
+
     /// `input`: as the screen shows it.
     pub fn step(&mut self, mut input: [Pad; SEATS]) {
         for slot in &mut self.impacts {
@@ -256,6 +284,7 @@ impl Melee {
                 }
             }
         }
+        self.choose(&mut input);
         if self.opening > 0 {
             self.opening -= 1;
             for p in &mut self.actors {
@@ -273,7 +302,7 @@ impl Melee {
             if self.alive(i)
                 && !busy
                 && self.actors[i].action.free()
-                && let Some(t) = self.nearest(i).filter(|&t| self.target(i) != Some(t))
+                && let Some(t) = self.locks[i].or_else(|| self.nearest(i)).filter(|&t| self.target(i) != Some(t))
             {
                 self.face(i, t);
             }
@@ -538,6 +567,41 @@ mod tests {
                 assert!(m.target(i).is_some_and(|t| m.enemies(i, t)));
                 assert_eq!(m.duels.iter().filter(|d| d.seats[0] == i || d.mutual && d.seats[1] == i).count(), 1);
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OK_SC2"]
+    fn target_turns_to_the_next_enemy_and_stays_on_it() -> Result<()> {
+        let aim = |on: bool| {
+            let mut pads = [Pad::default(); SEATS];
+            pads[0].buttons = if on { TARGET } else { 0 };
+            pads
+        };
+        for (rule, order) in [(Rule::Teams, [2, 3, 2]), (Rule::Free, [2, 3, 1])] {
+            let mut m = begun(rule, false, 20)?;
+            // (the nearest: 3 for a team, 1 for one alone)
+            place(&mut m, [(0., 0.), (0., -0.9), (2.5, 0.), (1.5, 0.)]);
+            m.step(aim(false));
+            for expected in order {
+                // (held, it chooses once)
+                for _ in 0..5 {
+                    m.step(aim(true));
+                }
+                for _ in 0..30 {
+                    m.step(aim(false));
+                }
+                assert_eq!((m.target(0), m.locks[0]), (Some(expected), Some(expected)), "{rule:?}");
+                assert!(m.actors[0].action.free() && m.locks[1..] == [None; 3], "no move reads it");
+            }
+            // (one who is out is let go)
+            let out = m.target(0).unwrap();
+            m.actors[out].life = 0;
+            for _ in 0..60 {
+                m.step(aim(false));
+            }
+            assert!(m.locks[0].is_none() && m.target(0).is_some_and(|t| t != out && m.enemies(0, t)));
         }
         Ok(())
     }

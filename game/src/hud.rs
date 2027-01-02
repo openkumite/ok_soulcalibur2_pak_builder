@@ -206,7 +206,7 @@ fn battle(b: &Board, fight: &Fight, art: &[Shown]) {
 /// The seats' colours in a fight of more than two, or online.
 pub(super) const SEAT_COLOURS: [C; SEATS] = [C::from_rgb(255, 112, 84), C::from_rgb(255, 196, 64), C::from_rgb(96, 172, 255), C::from_rgb(110, 232, 150)];
 /// Two gauges on each side, and over each head whose it is.
-fn four(b: &Board, m: &Melee, art: &[Shown], names: &[String; SEATS], heads: &[Option<glam::Vec2>; SEATS]) {
+fn four(b: &Board, m: &Melee, art: &[Shown], names: &[String; SEATS], heads: &[Option<glam::Vec2>; SEATS], aims: [bool; SEATS]) {
     let [beyond, above] = b.beyond();
     for (i, actor) in m.actors.iter().enumerate() {
         let (right, down) = (i >= 2, if i % 2 == 0 { 0. } else { 45. });
@@ -222,6 +222,12 @@ fn four(b: &Board, m: &Melee, art: &[Shown], names: &[String; SEATS], heads: &[O
             let [x, y] = b.at(screen.min + vec2(head.x * screen.width(), head.y * screen.height()));
             b.text(SMALL, 0, [x + 1., y - 15.], 0.8, C::BLACK, &names[i]);
             b.text(SMALL, 0, [x, y - 16.], 0.8, colour, &names[i]);
+            // (whom a player here has chosen, in that player's colour)
+            for (n, seat) in (0..SEATS).filter(|&k| aims[k] && m.alive(k) && m.locks[k] == Some(i)).enumerate() {
+                let y = y - 28. - 11. * n as f32;
+                b.text(SMALL, 0, [x + 1., y + 1.], 0.7, C::BLACK, "TARGET");
+                b.text(SMALL, 0, [x, y], 0.7, SEAT_COLOURS[seat], "TARGET");
+            }
         }
     }
     clock(b, art, Some(crate::rules::LIMIT.saturating_sub(m.time).div_ceil(60)));
@@ -235,7 +241,7 @@ fn four(b: &Board, m: &Melee, art: &[Shown], names: &[String; SEATS], heads: &[O
 /// What `party.rs` shows of a match.
 pub(super) enum Match<'a> {
     Two(&'a Fight),
-    Four(&'a Melee, &'a [String; SEATS], &'a [Option<glam::Vec2>; SEATS]),
+    Four(&'a Melee, &'a [String; SEATS], &'a [Option<glam::Vec2>; SEATS], [bool; SEATS]),
 }
 pub(super) fn matched(p: &Painter, art: &mut Art, root: &Path, shown: &Match<'_>) -> Result<()> {
     let gauges: Vec<Shown> = art.battle(root)?.iter().map(|t| (t.id(), t.size())).collect();
@@ -245,7 +251,7 @@ pub(super) fn matched(p: &Painter, art: &mut Art, root: &Path, shown: &Match<'_>
             battle(&b, fight, &gauges);
             calls(&b, fight);
         }
-        Match::Four(m, names, heads) => four(&b, m, &gauges, names, heads),
+        Match::Four(m, names, heads, aims) => four(&b, m, &gauges, names, heads, *aims),
     }
     Ok(())
 }

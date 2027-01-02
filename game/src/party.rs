@@ -26,6 +26,8 @@ use serde::{Deserialize, Serialize};
 const SETTLED: u32 = 20;
 /// Ticks a guest waits for the host's word after a match broke off.
 const LOST: u32 = 300;
+/// R3 among the buttons of the on-screen pad, which the engine gives as TARGET.
+const R3: u16 = 1 << 11;
 /// The table's fighters in two rows, in Character Select's order.
 const COLUMNS: usize = 12;
 const FIGHTERS: usize = GRID.len() - 1;
@@ -295,6 +297,7 @@ impl Play {
         }
         if party.bout.is_none() {
             self.load_bout(party)?;
+            target_button(party.bout.as_ref().is_some_and(|b| matches!(b.game, Game::Four(_))));
         }
         self.bout_tick(party, input)
     }
@@ -433,6 +436,7 @@ impl Play {
         let owners: Vec<Option<u64>> = party.table().map(|t| t.seats.iter().map(|s| s.owner).collect()).unwrap_or_default();
         let humans: Vec<usize> = (0..owners.len()).filter(|&i| owners[i].is_some()).collect();
         let Some(bout) = &mut party.bout else { return Ok(true) };
+        let many = matches!(bout.game, Game::Four(_));
         if let Some((cut, fight)) = &mut bout.cut {
             voices::Bank::cut(&bout.voices, *cut, fight);
             if cut.tick == 24 {
@@ -446,7 +450,15 @@ impl Play {
             *cut = cut.step(fight).unwrap_or(*cut);
             return Ok(true);
         }
-        let mine = |i: usize| if still { Pad::default() } else { Pad { start: false, ..pad(input.pads[i]) } };
+        // (no other match has anyone else to turn to)
+        let aim = |i: usize| if many && input.pads[i] & kumite_sdk::button::TARGET != 0 { ok_pak_common::input::TARGET } else { 0 };
+        let mine = |i: usize| {
+            if still {
+                return Pad::default();
+            }
+            let p = pad(input.pads[i]);
+            Pad { start: false, buttons: p.buttons | aim(i), ..p }
+        };
         let before: Vec<(Action, usize)> = bout.game.actors().0.iter().map(|a| (a.action, a.frame)).collect();
         let mut pending = 0;
         if let Some(net) = &mut bout.net {
@@ -532,6 +544,8 @@ impl Play {
         }
         let names: [String; SEATS] = std::array::from_fn(|i| if i < table.seats.len() { table.name(i) } else { String::new() });
         let (told, rows, host) = (party.told(), party.rows(), party.host());
+        let me = party.room.as_ref().map(Room::me);
+        let aims = |i: usize| table.seats.get(i).is_some_and(|s| s.owner.is_some() && (me.is_none() || s.owner == me));
         let Some(bout) = &mut party.bout else {
             p.rect_filled(p.screen, 0., C::BLACK);
             Board::new(p, &mut self.art, &self.root).text(MIDDLE, 0, [320., 214.], 1., C::WHITE, "LOADING");
@@ -545,7 +559,7 @@ impl Play {
             (None, Game::Two(fight)) => bout.scene.prepare(r, fight, None, None, 0.)?,
             (None, Game::Four(melee)) => {
                 let camera = bout.scene.prepare_four(r, melee)?;
-                hud::matched(p, &mut self.art, &self.root, &Match::Four(melee, &names, &bout.scene.heads))?;
+                hud::matched(p, &mut self.art, &self.root, &Match::Four(melee, &names, &bout.scene.heads, std::array::from_fn(aims)))?;
                 camera
             }
         };
@@ -592,8 +606,14 @@ fn swapped(key: Key) -> Key {
 fn drop_match(party: &mut Party) {
     if party.running.take().is_some() {
         voices::quiet();
+        target_button(false);
     }
     (party.bout, party.window) = (None, None);
+}
+/// The on-screen pad's TARGET, there only among four; on a gamepad it is R3.
+fn target_button(on: bool) {
+    let button = kumite_sdk::TouchButton { place: kumite_sdk::TouchPlace::BottomLeft, label: "TARGET".into(), buttons: R3 };
+    kumite_sdk::touch_pad(on.then_some(button).into_iter().collect());
 }
 fn leave_room(party: &mut Party, why: String) {
     party.room = None;

@@ -58,7 +58,7 @@ impl Fight {
 impl Melee {
     pub fn checksum(&self, seed: u64) -> u64 {
         let mut h = Digest(seed);
-        (self.time, self.result, self.wins, self.round, self.finished, self.opening, self.beaten.map(|b| b.map(|b| b.0)), self.ring_out).hash(&mut h);
+        (self.time, self.result, self.wins, self.round, self.finished, self.opening, self.beaten.map(|b| b.map(|b| b.0)), self.ring_out, self.locks, self.aiming).hash(&mut h);
         self.right.to_array().map(f32::to_bits).hash(&mut h);
         for d in &self.duels {
             (d.seats, d.mutual, d.freeze, d.right.to_array().map(f32::to_bits), d.pair.as_ref().map(super::grapple::Pair::hash_fields)).hash(&mut h);
