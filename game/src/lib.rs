@@ -973,7 +973,7 @@ pub fn assets_hash(root: &Path, key: &str, stage: Option<usize>, fighters: &[usi
     // Game revisions can share a Cargo version. Mix the simulation
     // revision into Versus, spectator and Cross-fight sessions so older
     // combat rules cannot enter the same match.
-    add(b"sc2-combat-v12");
+    add(b"sc2-combat-v13");
     add(key.as_bytes());
     if let Some(stage) = stage {
         add(&data::record(root, 3, if stage == 398 { 370 } else { stage })?);

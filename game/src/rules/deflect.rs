@@ -109,6 +109,7 @@ impl Fight {
     }
     /// Both blows are lost and neither fighter is hurt.
     pub(super) fn throw_off(&mut self, point: Vec3, direction: Vec3) {
+        let swung = self.actors.each_ref().map(|p| p.active().and_then(|id| p.style.strikes[id].swing.strength(p.charge.level)).unwrap_or_default());
         for i in 0..2 {
             let p = &mut self.actors[i];
             let toward_attacker = if i == 0 { direction } else { -direction };
@@ -116,9 +117,9 @@ impl Fight {
             self.impacts[i] = Some(Impact { contact: Some(point), pose: p.pose(), world: p.world(), toward_attacker, level, damage: 0, guarded: true, deflected: true, age: 0 });
             p.landed = true;
             p.charge = Default::default();
-            p.set(Action::Hurt);
-            // shortcut: as far as a parried blow; the program compares the strengths, for which its shared script has to be read
-            p.position -= toward_attacker * 0.16;
+            // (each style's script only asks how strong the other's blow was)
+            let (second, power) = swung[1 - i];
+            p.recoil(second, power >= 4);
         }
         self.freeze = 6;
     }
@@ -151,6 +152,40 @@ mod tests {
         assert!(high.clashes(high, [0; 2]));
         assert!(!high.clashes(other, [0; 2]) && !high.clashes(swing(0x49, 2, 2), [0; 2]) && !thrust.clashes(thrust, [0; 2]));
         assert!(!high.clashes(swing(0x49, 1, 0), [0, 2]));
+    }
+    #[test]
+    #[ignore = "requires OK_SC2"]
+    fn a_clash_throws_back_by_the_others_strength() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("OK_SC2").unwrap());
+        for slot in 0..24 {
+            let mut f = Fight::on_stage(&root, [slot, slot], 20)?;
+            let blow =
+                |f: &Fight, i: usize, second: bool, strong: bool| f.actors[i].style.strikes.iter().position(|s| s.swing.strength(0).is_some_and(|(b, p)| b == second && p > 0 && (p >= 4) == strong));
+            for second in [false, true] {
+                let (Some(a), Some(b)) = (blow(&f, 0, second, false), blow(&f, 1, second, true)) else { continue };
+                f.reset();
+                for (i, id) in [(0, a), (1, b)] {
+                    f.actors[i].set(Action::Strike(id));
+                    f.actors[i].frame = f.actors[i].style.strikes[id].start;
+                }
+                let apart = |f: &Fight| (f.actors[0].position - f.actors[1].position).length();
+                let before = apart(&f);
+                f.throw_off(Vec3::ZERO, Vec3::X);
+                assert_eq!(f.actors.each_ref().map(|p| p.response.row), [Some(506 + usize::from(second)), Some(504 + usize::from(second))], "{slot}");
+                let mut ticks = [0; 2];
+                for t in 1..120 {
+                    f.step([Pad::default(); 2]);
+                    for (n, p) in ticks.iter_mut().zip(&f.actors) {
+                        if p.action == Action::Hurt {
+                            *n = t;
+                        }
+                    }
+                }
+                println!("{slot} {second}: free after {ticks:?}, {before:.2} -> {:.2} m", apart(&f));
+                assert!(ticks[0] > 0 && ticks[1] > 0 && ticks.iter().all(|t| *t < 110) && apart(&f) > before - 0.05);
+            }
+        }
+        Ok(())
     }
     #[test]
     #[ignore = "requires OK_SC2"]
