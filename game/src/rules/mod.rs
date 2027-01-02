@@ -610,6 +610,8 @@ pub struct Fight {
     pub target_wins: u8,
     /// A full gauge.
     pub life: i32,
+    /// The life each came with to a bout of one round, which begins with it again after a draw.
+    pub brought: Option<[i32; 2]>,
     /// Any blow that wounds beats.
     pub sudden: bool,
     /// The ticks of a round.
@@ -664,6 +666,7 @@ impl Fight {
             target_wins: 2,
             sudden: false,
             life: LIFE,
+            brought: None,
             limit: LIMIT,
             round: 1,
             training: false,
@@ -746,7 +749,7 @@ impl Fight {
             p.position = Vec3::X * if i == 0 { -spacing } else { spacing };
             p.elevation = self.arena.height(p.position).unwrap_or(0.);
             p.yaw = if i == 0 { 1. } else { -1. } * std::f32::consts::FRAC_PI_2;
-            p.life = self.life;
+            p.life = self.brought.map_or(self.life, |b| b[i]);
             p.owed = 0;
             p.fall_distance = 0.;
             p.action = Action::Idle;

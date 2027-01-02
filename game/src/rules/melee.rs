@@ -367,9 +367,11 @@ impl Melee {
             }
         }
         for (i, t, b, hit, out) in blows {
-            if struck[t] {
-                // shortcut: of two blows in one tick the second only wounds; give it its own reaction when players notice
-                self.actors[t].life = (self.actors[t].life - (life[t] - b.life).max(0)).max(0);
+            // (of two blows in one tick both wound, and the one that wounds more says how the struck one reacts)
+            let wounds = [&self.actors[t], &b].map(|p| (life[t] - p.life).max(0));
+            let both = (life[t] - wounds[0] - wounds[1]).max(0);
+            if struck[t] && (wounds[1] <= wounds[0] || self.held(t) || self.actors[t].paired.is_some()) {
+                self.actors[t].life = both;
                 if let Some((n, _)) = self.duel_of(i)
                     && self.duels[n].pair.take().is_some()
                 {
@@ -378,8 +380,11 @@ impl Melee {
                 }
                 continue;
             }
-            struck[t] = true;
+            let twice = std::mem::replace(&mut struck[t], true);
             self.actors[t] = b;
+            if twice {
+                self.actors[t].life = both;
+            }
             self.ring_out[t] |= out;
             if hit.is_some() {
                 self.impacts[t] = hit;
@@ -602,6 +607,47 @@ mod tests {
                 m.step(aim(false));
             }
             assert!(m.locks[0].is_none() && m.target(0).is_some_and(|t| t != out && m.enemies(0, t)));
+        }
+        Ok(())
+    }
+
+    /// Two blows in the same tick: both wound, and the heavier one's reaction is seen, whichever seat gave it.
+    #[test]
+    #[ignore = "requires OK_SC2"]
+    fn the_heavier_of_two_blows_says_how_one_reacts() -> Result<()> {
+        let play = |by: [bool; 2], swapped: bool| -> Result<_> {
+            let mut m = begun(Rule::Teams, false, 20)?;
+            place(&mut m, [(0.8, 0.), (-0.8, 0.), (0., 0.), (-1.2, 3.)]);
+            for (i, t) in [(0, 2), (1, 2), (2, 1)] {
+                m.face(i, t);
+            }
+            for (i, yaw) in [(0, -1.), (1, 1.), (2, -1.)] {
+                m.actors[i].yaw = yaw * std::f32::consts::FRAC_PI_2;
+            }
+            m.actors[2].action = Action::Repelled;
+            for i in (0..2).filter(|&i| by[i]) {
+                let heavy = (i == 0) != swapped;
+                let p = &m.actors[i];
+                let row = p.style.strikes.iter().enumerate().filter(|(_, s)| s.damage > 0 && s.aloft.is_empty() && s.blow.accepts(&m.actors[2]));
+                let id = if heavy { row.max_by_key(|(_, s)| s.damage) } else { row.min_by_key(|(_, s)| s.damage) }.unwrap().0;
+                let start = p.style.strikes[id].start;
+                m.actors[i].set(Action::Strike(id));
+                m.actors[i].frame = start - 1;
+            }
+            for _ in 0..30 {
+                m.step(Default::default());
+                if m.actors[2].life < LIFE {
+                    return Ok((LIFE - m.actors[2].life, m.actors[2].response.row, m.time));
+                }
+            }
+            anyhow::bail!("no blow landed: {by:?} {swapped}")
+        };
+        for swapped in [false, true] {
+            let [one, other, both] = [play([true, false], swapped)?, play([false, true], swapped)?, play([true, true], swapped)?];
+            println!("{one:?} {other:?} {both:?}");
+            assert_eq!(one.2, other.2, "the same tick");
+            assert_eq!(both.0, one.0 + other.0);
+            assert_eq!(both.1, if one.0 > other.0 { one.1 } else { other.1 });
         }
         Ok(())
     }
