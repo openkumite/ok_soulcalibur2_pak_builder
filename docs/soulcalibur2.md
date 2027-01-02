@@ -175,6 +175,8 @@ As in the original, each round is called ("BATTLE 1", then "FIGHT!!" after a sec
 
 A fighter struck in the air takes the reaction for it, and one who lands lies as the landing clip leaves them: face up or down, head to or from the opponent. The rise and the roll that follow start from that pose (rows 967–972, 981–984 and, turned round, 989–992).
 
+A throw takes the two from where they stand to their places in its clips in six ticks.
+
 The camera turns about the two until no wall stands before them. Where no turn frees the view, the picture begins behind the wall.
 
 A lost Arcade match can be continued while the count runs from nine to zero, 90 ticks a number; Start plays the same match again. A versus match asks the same of its players and then returns to Mode Select. The other modes go on by themselves.
